@@ -294,13 +294,12 @@ struct NotchHermesWorkspace<Overview: View>: View {
         if !requests.isEmpty || !snapshotWaits.isEmpty { heading(text.pending) }
         ForEach(requests) { pending in requestCard(pending) }
         ForEach(snapshotWaits) { row in sessionLink(row) }
-        if origin == nil {
-            caption(text.readOnly)
-            if matchesSnapshot, case .unavailable = snapshot.hermesStatus { caption(labels.unavailable) }
-        } else if control.checking { caption(FeatureStrings.notchAgents(l10n.language).loading) }
+        if !sessions.isCurrent { caption(labels.unavailable) }
+        if origin == nil { caption(text.readOnly) }
+        else if control.checking { caption(FeatureStrings.notchAgents(l10n.language).loading) }
         else if inbox == nil { caption(text.unavailable) }
         if !snapshotWaits.isEmpty { caption(text.fallback) }
-        if badge == 0 && (inbox != nil || (origin == nil && sessions.isCurrent)) { caption(text.noPending) }
+        if badge == 0 && sessions.isCurrent && (origin == nil || (inbox != nil && !control.checking)) { caption(text.noPending) }
     }
 
     private func requestCard(_ pending: HermesControl.Pending) -> some View {

@@ -998,6 +998,12 @@ final class NotchService: ObservableObject {
     /// first read, when the page fills the island with its progress.
     private func agentsContentHeight(width: CGFloat) -> CGFloat? {
         let usage = AgentUsageService.shared.snapshot
+        // Sessions and Inbox need the full island even when Overview has one card.
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey: DefaultsKey.notchAgentsHermes),
+           HermesSnapshotClient.endpoint(defaults.string(forKey: DefaultsKey.notchAgentsHermesSnapshotURL) ?? "") != nil {
+            return nil
+        }
         // Added Codex accounts have cards before, or without, any log.
         let accounts = NotchAgentSupport.showsCodexAccounts() ? CodexProfileLimitsService.shared.states.map(\.id) : []
         let claudeProfile = AgentUsageService.shared.claudeProfile
