@@ -175,9 +175,9 @@ class _ReadSocket:
 
 
 @contextmanager
-def _gateway(home):
+def _gateway(home, gateway_socket=None):
     deadline = time.monotonic() + _TIMEOUT
-    control = home / 'gateway.sock'
+    control = gateway_socket or (home / 'gateway.sock')
     pid, desc = _control(control, 'identify', {}, deadline)
     origin = urlsplit(desc.get('api_origin', ''))
     instance = desc.get('instance_id')
@@ -206,10 +206,10 @@ def _gateway(home):
                 ws.send(b'\x03\xe8', opcode=8)
 
 
-def _pending_approvals(home):
+def _pending_approvals(home, gateway_socket=None):
     found = []
     home = home.resolve()
-    with _gateway(home) as rpc:
+    with _gateway(home, gateway_socket) as rpc:
         rows = rpc('session.active_list').get('sessions')
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise RuntimeError('Invalid gateway session list')
@@ -232,9 +232,9 @@ def _pending_approvals(home):
     return found
 
 
-def inbox(home: Path) -> dict:
+def inbox(home: Path, *, gateway_socket=None) -> dict:
     try:
-        approvals = _pending_approvals(home)
+        approvals = _pending_approvals(home, gateway_socket)
     except (OSError, ValueError, TypeError, RecursionError, RuntimeError, sqlite3.Error):
         raise RuntimeError('Gateway controls inbox unavailable') from None
     # Do not export commands, descriptions, prompts or action choices without a supported action path.

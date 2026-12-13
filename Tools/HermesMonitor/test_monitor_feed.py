@@ -293,7 +293,7 @@ class FeedTest(unittest.TestCase):
         with self.server() as port:
             self.assertEqual(self.request(port, 'GET', '/v1/inbox', identity + bearer)[0], 404)
         with self.server(control_token_file=self.control_file()) as port, patch.object(feed, 'load_controls') as load:
-            load.return_value = SimpleNamespace(inbox=lambda home: mock_inbox)
+            load.return_value = SimpleNamespace(inbox=lambda home, gateway_socket=None: mock_inbox)
             for headers in (identity, bearer, identity + bearer + bearer, identity + identity + bearer,
                             identity + [('Cookie', 'token=' + 'a'*64)],
                             identity + [('Authorization', 'Bearer ' + 'b'*64)]):

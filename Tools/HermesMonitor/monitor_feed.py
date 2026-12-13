@@ -594,7 +594,7 @@ class Handler(BaseHTTPRequestHandler):
             if lengths not in ([], ['0']):
                 return self.send_json(400, {'error': 'invalid request'})
             try:
-                body = inbox_bytes(load_controls().inbox(server.home))
+                body = inbox_bytes(load_controls().inbox(server.home, gateway_socket=server.snapshot_options.get('gateway_socket')))
             except Exception:
                 return self.send_json(503, {'error': 'control unavailable'})
             return self.send_json_bytes(200, body)
@@ -621,7 +621,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {'error': 'invalid response'})
         try:
             controls = load_controls()
-            if payload['kind'] not in inbox_capabilities(controls.inbox(server.home)):
+            available = controls.inbox(server.home, gateway_socket=server.snapshot_options.get('gateway_socket'))
+            if payload['kind'] not in inbox_capabilities(available):
                 return self.send_json(503, {'error': 'control unavailable'})
         except Exception:
             return self.send_json(503, {'error': 'control unavailable'})

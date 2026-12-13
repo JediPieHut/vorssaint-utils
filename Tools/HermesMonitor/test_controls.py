@@ -15,6 +15,14 @@ class ControlsTests(unittest.TestCase):
         self.controls = importlib.import_module('controls')
         self.home = Path('/fictional/profile')
 
+    def test_custom_socket_reaches_inbox(self):
+        c = self.controls
+        path = self.home / 'custom.sock'
+        with patch.object(c, '_control', side_effect=RuntimeError('offline')) as call:
+            with self.assertRaises(RuntimeError):
+                c.inbox(self.home, gateway_socket=path)
+            self.assertEqual(call.call_args.args[0], path)
+
     def test_inbox_is_observational_and_hides_gateway_text(self):
         c = self.controls
         with patch.object(c, '_pending_approvals', return_value=[
@@ -57,7 +65,7 @@ class ControlsTests(unittest.TestCase):
         calls = []
 
         @contextmanager
-        def gateway(_home):
+        def gateway(_home, gateway_socket=None):
             def rpc(method, **params):
                 calls.append((method, params))
                 if method == 'session.active_list':
