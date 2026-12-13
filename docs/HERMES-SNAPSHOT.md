@@ -4,6 +4,18 @@ In **Settings → Dynamic Island → AI Agents**, enable AI Agents and turn on *
 
 The **Now** card shows running and waiting sessions. Only running sessions animate the closed island. Usage cards show tokens by model and reported costs. If a poll fails or the snapshot is stale, the app hides the last known running and waiting sessions and keeps their usage totals in memory until a fresh snapshot arrives. Turning Hermes off or changing the URL clears the old snapshot.
 
+## Set up the Linux host
+
+The Mac needs a snapshot URL, not a Hermes admin token. Run the [read-only adapter](../Tools/HermesMonitor/README.md) as the gateway user. With Tailscale on both machines, use a free HTTPS port on the Linux host:
+
+```sh
+tailscale serve --bg --https=18764 http://127.0.0.1:18764
+```
+
+Append `/v1/snapshot` to the HTTPS address that Serve prints. Open that URL on the Mac to check that it returns JSON before saving it in Settings. A 403 means the forwarded login did not match. To remove this route, run `tailscale serve --https=18764 off` on the host.
+
+The adapter reads one profile. By default it returns live work and up to 100 recent sessions from the last seven days. The charts only cover those sessions, even if you select a longer period.
+
 ## Snapshot format
 
 Serve `200 OK` with JSON. Each response replaces the previous snapshot, so include all sessions you want reflected in the usage cards. Use stable, unique session IDs and emit `generated_at` on each snapshot. Dates are Unix seconds, including fractional seconds. Responses more than one minute out of sync with the Mac's clock are not treated as live. The app polls about every five seconds while monitoring runs.
