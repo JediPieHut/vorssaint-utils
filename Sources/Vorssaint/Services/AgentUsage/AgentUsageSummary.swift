@@ -110,6 +110,8 @@ struct AgentUsageSnapshot: Equatable {
     var plans: [AgentProvider: AgentPlan] = [:]
     var live: [AgentLiveSession] = []
     var hermesWaiting: [AgentLiveSession] = []
+    var hermesSessions = HermesConversations()
+    var hermesEndpoint: URL?
     var hermesStatus: HermesSnapshotState.Connection?
     var hermesHistoryPartial = false
     var hermesGroupedRunningCount = 0

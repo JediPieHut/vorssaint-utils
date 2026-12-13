@@ -44,6 +44,13 @@ enum HermesSnapshotTests {
         }
         state.receive(first, now: now)
         let current = snapshot()
+        suite.expect(current.hermesSessions.active.map(\.id) == ["waiting", "root"]
+                        && current.hermesSessions.children(of: "root").map(\.id) == ["child"]
+                        && current.hermesSessions.recent.map(\.id) == ["done", "idle"],
+                     "conversation lists put waits first and keep children linked to their parent")
+        suite.expect(current.hermesSessions.session("root")?.project == "Example project"
+                        && current.hermesSessions.session("child")?.tokens.input == 5,
+                     "the named project and child tokens remain separate from parent usage")
         let totals = current.usage(.today).byProvider[.hermes]
         suite.expect(current.live.map(\.id) == ["hermes:root"] && current.hermesWaiting.map(\.id) == ["hermes:waiting"],
                      "one running parent appears; a waiting session does not animate the live strip")
@@ -58,6 +65,8 @@ enum HermesSnapshotTests {
         suite.expect(snapshot() == current, "repeated polls never add the same usage twice")
 
         state.receive(nil, now: now)
+        suite.expect(snapshot().hermesSessions.active.isEmpty && snapshot().hermesSessions.session("root") != nil,
+                     "retain last-known conversation detail without claiming stale work is active")
         suite.expect(snapshot().hermesStatus == .unavailable(lastSnapshot: now) && snapshot().live.isEmpty
                         && snapshot().hermesWaiting.isEmpty && snapshot().usage(.today) == current.usage(.today),
                      "poll failure removes stale tasks without dropping last-known usage")
@@ -81,7 +90,83 @@ enum HermesSnapshotTests {
         let unavailable = HTTPURLResponse(url: url, statusCode: 503, httpVersion: nil, headerFields: nil)!
         suite.expect((try? HermesSnapshotClient.decode(body, response: unavailable)) == nil, "HTTP errors never become snapshots")
         lifecycle(suite, first: first)
+        inbox(suite)
         reviewContract(suite, response: response, unavailable: unavailable, baseline: baseline, calendar: calendar)
+    }
+
+    private static func inbox(_ suite: TestSuite) {
+        let url = URL(string: "https://GATEWAY.example.test:8443/v1/snapshot")!
+        let origin = HermesControl.origin(for: url)
+        let key = "https://gateway.example.test:8443"
+        suite.expect(origin?.absoluteString == key && HermesControl.optedInOrigin(snapshot: url, consent: key) == origin,
+                     "control paths and consent use the canonical HTTPS origin, including port")
+        suite.expect(HermesControl.optedInOrigin(snapshot: url, consent: "https://gateway.example.test") == nil
+                        && HermesControl.optedInOrigin(snapshot: url, consent: "") == nil,
+                     "no interaction without opt-in for this exact origin")
+        suite.expect(HermesControl.origin(for: URL(string: "http://gateway.example.test/v1/snapshot")!) == nil,
+                     "bearer requests never use cleartext")
+        suite.expect(HermesControl.origin(for: URL(string: "https://gateway.example.test:443/snapshot")!)?.absoluteString
+                        == "https://gateway.example.test", "explicit default HTTPS port matches implicit port")
+        guard let origin else { return }
+        let get = HermesControl.inboxRequest(origin: origin, token: "fixture-token")
+        suite.expect(get?.url?.absoluteString == key + "/v1/inbox" && get?.httpMethod == "GET"
+                        && get?.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-token"
+                        && HermesControl.inboxRequest(origin: origin, token: "unsafe\r\nheader") == nil,
+                     "inbox is a GET on the same origin with a validated bearer token")
+        let bytes = Data(#"{"version":1,"capabilities":["approval","clarify","reply","future"],"requests":[{"session_id":"session","request_id":"req","kind":"approval","text":"Run the sample step?","choices":["once","deny","always"]},{"session_id":"other","request_id":"req","kind":"clarify","text":"Choose a colour","choices":["Blue","Green"]}]}"#.utf8)
+        guard let inbox = HermesControl.decodeInbox(bytes), let pending = inbox.requests.first else {
+            suite.expect(false, "inbox v1 accepts unknown capabilities without enabling them"); return
+        }
+        let approve = inbox.response(to: pending, answer: "once")
+        let post = approve.flatMap { HermesControl.responseRequest(origin: origin, token: "fixture-token", response: $0) }
+        let json = post?.httpBody.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: String] }
+        suite.expect(post?.url?.absoluteString == key + "/v1/respond" && post?.httpMethod == "POST"
+                        && post?.value(forHTTPHeaderField: "Origin") == key
+                        && json == ["session_id": "session", "request_id": "req", "kind": "approval", "answer": "once"],
+                     "approval submits exactly the correlated response to the same origin")
+        suite.expect(inbox.response(to: pending, answer: "always") == nil && inbox.response(to: pending, answer: "deny") != nil,
+                     "only once and deny can be submitted, even if the API advertises another choice")
+        suite.expect(inbox.response(to: inbox.requests[1], answer: "Blue")?.answer == "Blue"
+                        && inbox.response(to: inbox.requests[1], answer: "Red") == nil,
+                     "clarification with choices sends an exact choice")
+        let freeText = Data(#"{"version":1,"capabilities":["clarify","steer"],"requests":[{"session_id":"a","request_id":"b","kind":"clarify","text":"Which note?","choices":[]}]}"#.utf8)
+        if let open = HermesControl.decodeInbox(freeText), let question = open.requests.first {
+            suite.expect(open.response(to: question, answer: "The second one")?.requestID == "b"
+                            && open.response(to: question, answer: "\n") == nil,
+                         "open questions accept nonblank free text")
+            suite.expect(open.message(to: "a", kind: .steer, answer: "Use a darker shade")?.requestID == ""
+                            && open.response(to: pending, answer: "once") == nil,
+                         "steer is explicit and an old approval cannot cross inbox readings")
+        } else { suite.expect(false, "inbox decodes an open question") }
+        let repeated = Data(#"{"version":1,"capabilities":["approval"],"requests":[{"session_id":"a","request_id":"b","kind":"approval","text":"First?","choices":[]},{"session_id":"a","request_id":"b","kind":"approval","text":"Second?","choices":[]}]}"#.utf8)
+        suite.expect(HermesControl.decodeInbox(repeated) == nil, "conflicting request identities fail closed")
+        let blank = Data(#"{"version":1,"capabilities":["approval"],"requests":[{"session_id":"a","request_id":"b","kind":"approval","text":" ","choices":[]}]}"#.utf8)
+        suite.expect(HermesControl.decodeInbox(blank) == nil, "an approval with no visible prompt cannot be acted on")
+        let reply = inbox.message(to: "session", kind: .reply, answer: " follow up ")
+        suite.expect(reply?.requestID == "" && reply?.answer == " follow up "
+                        && inbox.message(to: "session", kind: .steer, answer: "no") == nil
+                        && inbox.message(to: "session", kind: .reply, answer: " \n") == nil,
+                     "quick replies require a capability and nonblank text, and send an empty request ID")
+        suite.expect(inbox.message(to: "session", kind: .reply, answer: String(repeating: "a", count: 8_000)) != nil
+                        && inbox.message(to: "session", kind: .reply, answer: String(repeating: "\"", count: 4_500)) == nil,
+                     "apply the server's full JSON-body limit after escaping, not to the draft alone")
+        suite.expect(HermesControl.confirmed(Data(#"{"ok":true}"#.utf8))
+                        && !HermesControl.confirmed(Data(#"{"ok":false}"#.utf8))
+                        && !HermesControl.confirmed(Data(#"{"ok":1}"#.utf8)),
+                     "only an explicit JSON Boolean confirmation counts as success")
+        if let post, let get {
+            let session = URLSession(configuration: .ephemeral)
+            let delegate = HermesSnapshotClient()
+            let task = session.dataTask(with: post)
+            for destination in [get, URLRequest(url: URL(string: "https://second.example.test/v1/respond")!)] {
+                let redirect = HTTPURLResponse(url: post.url!, statusCode: 307, httpVersion: nil, headerFields: nil)!
+                delegate.urlSession(session, task: task, willPerformHTTPRedirection: redirect, newRequest: destination) { next in
+                    suite.expect(next == nil, "never follow a same-origin or cross-origin redirect")
+                }
+            }
+            task.cancel()
+            session.invalidateAndCancel()
+        }
     }
 
     private static func reviewContract(_ suite: TestSuite, response: HTTPURLResponse, unavailable: HTTPURLResponse,
@@ -190,6 +275,7 @@ enum HermesSnapshotTests {
                             parent: String? = nil, cost: String = "0.2", turn: String? = nil) -> String {
         let parentID = parent.map { "\"\($0)\"" } ?? "null"
         let timing = turn.map { ",\"turn_started_at\":\($0)" } ?? ""
-        return #"{"id":"\#(id)","title":"Test task","model":"test-model","started_at":1799999900,"updated_at":\#(updated),"status":"\#(status)","input_tokens":\#(input),"output_tokens":3,"cache_read_tokens":2,"cache_write_tokens":1,"cost_usd":\#(cost),"parent_id":\#(parentID)\#(timing)}"#
+        let project = id == "root" ? #", "project":"Example project""# : ""
+        return #"{"id":"\#(id)","title":"Test task","model":"test-model","started_at":1799999900,"updated_at":\#(updated),"status":"\#(status)","input_tokens":\#(input),"output_tokens":3,"cache_read_tokens":2,"cache_write_tokens":1,"cost_usd":\#(cost),"parent_id":\#(parentID)\#(timing)\#(project)}"#
     }
 }

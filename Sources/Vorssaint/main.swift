@@ -3,6 +3,13 @@
 
 import AppKit
 
+#if VORSSAINT_DEVELOPMENT
+if CommandLine.arguments.contains("--pair-hermes-stdin") {
+    guard CommandLine.arguments.count == 2 else { print("failure"); exit(EXIT_FAILURE) }
+    HermesControlKeychain.pairFromStdinAndExit()
+}
+#endif
+
 // Select backup mode before cleanup and diagnostic arguments can act. Invalid
 // backup commands must leave files, input mappings and recovery journals alone.
 if let command = SettingsBackupSupport.command(in: CommandLine.arguments) {

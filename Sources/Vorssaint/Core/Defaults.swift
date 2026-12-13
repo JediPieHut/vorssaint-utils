@@ -964,6 +964,8 @@ enum DefaultsKey {
     static let notchAgentsCursor = "notchAgentsCursor"
     static let notchAgentsHermes = "notchAgentsHermes"
     static let notchAgentsHermesSnapshotURL = "notchAgentsHermesSnapshotURL"
+    // Machine-local consent, deliberately not included in settings backups.
+    static let notchAgentsHermesControlOrigin = "notchAgentsHermesControlOrigin"
     static let notchAgentsCardOrder = "notchAgentsCardOrder"
     static let notchAgentsHiddenCards = "notchAgentsHiddenCards"
     static let notchAgentsPeriod = "notchAgentsPeriod"

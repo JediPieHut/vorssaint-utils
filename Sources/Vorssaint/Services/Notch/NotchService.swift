@@ -2199,6 +2199,16 @@ final class NotchService: ObservableObject {
         pageLayers[module] = close
     }
 
+    /// A hover-opened island doesn't take the keyboard until a person asks to type.
+    func focusAgentsComposer() {
+        guard expanded, selected == .agents, !showingSections, !showingAppPanel,
+              selectedMetric == nil, !showingCommandBar, let panel, panel.isVisible else { return }
+        hoverWork?.cancel()
+        openedByHover = false
+        panel.acceptsKeyFocus = true
+        panel.makeKey()
+    }
+
     func provideHapticFeedback() {
         guard acceptsUserInteraction, panel?.isVisible == true, NotchSupport.usesHapticFeedback() else { return }
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)

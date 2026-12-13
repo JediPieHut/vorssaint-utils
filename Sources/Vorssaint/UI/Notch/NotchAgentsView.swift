@@ -5,6 +5,7 @@ import SwiftUI
 
 /// The AI page: cards the person picked, paired across the strip.
 struct NotchAgentsView: View {
+    let service: NotchService
     let size: CGSize
     @ObservedObject private var usage = AgentUsageService.shared
     @ObservedObject private var accounts = CodexProfileLimitsService.shared
@@ -19,6 +20,8 @@ struct NotchAgentsView: View {
     @AppStorage(DefaultsKey.notchAgentsOpenCode) private var opencode = true
     @AppStorage(DefaultsKey.notchAgentsCopilot) private var copilot = true
     @AppStorage(DefaultsKey.notchAgentsCursor) private var cursor = true
+    @AppStorage(DefaultsKey.notchAgentsHermes) private var hermes = false
+    @AppStorage(DefaultsKey.notchAgentsHermesSnapshotURL) private var hermesURL = ""
 
     private var text: NotchAgentStrings { FeatureStrings.notchAgents(l10n.language) }
     private var chosenPeriod: AgentPeriod { AgentPeriod(rawValue: period) ?? .today }
@@ -50,31 +53,13 @@ struct NotchAgentsView: View {
 
     var body: some View {
         Group {
-            if !usage.snapshot.loaded && codexAccounts.isEmpty {
-                VStack(spacing: 10) {
-                    ProgressView().controlSize(.small)
-                    Text(text.loading).font(.system(size: 11)).foregroundStyle(.secondary)
+            if !preview, hermes, let endpoint = HermesSnapshotClient.endpoint(hermesURL) {
+                NotchHermesWorkspace(service: service, endpoint: endpoint, snapshot: usage.snapshot, size: size) { height in
+                    overview(height: height)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if providers.isEmpty {
-                NotchEmptyView(symbol: "sparkles", message: text.empty)
-            } else if rows.isEmpty {
-                NotchEmptyView(symbol: "square.grid.2x2", message: text.noCards)
+                .id(endpoint)
             } else {
-                let rows = rows
-                TimelineView(.periodic(from: .now, by: 15)) { context in
-                    if NotchAgentSupport.contentHeight(rows) > size.height + 0.5 {
-                        ScrollView { grid(rows, now: context.date) }
-                            .scrollIndicators(.automatic)
-                    } else {
-                        grid(rows, now: context.date)
-                    }
-                }
-                // The period drives several cards, so it sits in the island's
-                // top row, beside the camera, while any of them shows.
-                .notchBand(leading: {
-                    if rows.joined().contains(where: { $0.card.followsPeriod }) { periodMenu }
-                })
+                overview(height: size.height)
             }
         }
         .frame(width: size.width, height: size.height, alignment: .top)
@@ -88,6 +73,38 @@ struct NotchAgentsView: View {
             usage.pageDidDisappear()
             accounts.pageDidDisappear()
         }
+    }
+
+    private func overview(height: CGFloat) -> some View {
+        Group {
+            if !usage.snapshot.loaded && codexAccounts.isEmpty {
+                VStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(text.loading).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if providers.isEmpty {
+                NotchEmptyView(symbol: "sparkles", message: text.empty)
+            } else if rows.isEmpty {
+                NotchEmptyView(symbol: "square.grid.2x2", message: text.noCards)
+            } else {
+                let rows = rows
+                TimelineView(.periodic(from: .now, by: 15)) { context in
+                    if NotchAgentSupport.contentHeight(rows) > height + 0.5 {
+                        ScrollView { grid(rows, now: context.date) }
+                            .scrollIndicators(.automatic)
+                    } else {
+                        grid(rows, now: context.date)
+                    }
+                }
+                // The period drives several cards, so it sits in the island's
+                // top row, beside the camera, while any of them shows.
+                .notchBand(leading: {
+                    if rows.joined().contains(where: { $0.card.followsPeriod }) { periodMenu }
+                })
+            }
+        }
+        .frame(width: size.width, height: height, alignment: .top)
     }
 
     private var periodMenu: some View {

@@ -16,6 +16,7 @@ struct NotchAgentsSettingsControls: View {
     @AppStorage(DefaultsKey.notchAgentsCursor) private var cursor = true
     @AppStorage(DefaultsKey.notchAgentsHermes) private var hermes = false
     @AppStorage(DefaultsKey.notchAgentsHermesSnapshotURL) private var hermesURL = ""
+    @AppStorage(DefaultsKey.notchAgentsHermesControlOrigin) private var hermesControlOrigin = ""
     @State private var hermesDraft = ""
     @AppStorage(DefaultsKey.notchAgentsCardOrder) private var cardOrder = ""
     @AppStorage(DefaultsKey.notchAgentsHiddenCards) private var hiddenCards = ""
@@ -181,8 +182,10 @@ struct NotchAgentsSettingsControls: View {
 
     private var hermesSettings: some View {
         let copy = FeatureStrings.hermesSnapshot(l10n.language)
+        let island = FeatureStrings.hermesIsland(l10n.language)
         let draft = hermesDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let valid = draft.isEmpty || HermesSnapshotClient.endpoint(draft) != nil
+        let origin = HermesSnapshotClient.endpoint(hermesURL).flatMap(HermesControl.origin(for:))
         return VStack(alignment: .leading, spacing: 6) {
             switchRow(AgentProvider.hermes.symbol, copy.title, isOn: $hermes)
             if hermes {
@@ -190,11 +193,18 @@ struct NotchAgentsSettingsControls: View {
                     HStack {
                         TextField(copy.url, text: $hermesDraft)
                             .textFieldStyle(.roundedBorder)
-                            .onSubmit { if valid { hermesURL = draft } }
-                        Button(FeatureStrings.clipboard(l10n.language).save) { hermesURL = draft }
+                            .onSubmit { if valid { saveHermesEndpoint(draft) } }
+                        Button(FeatureStrings.clipboard(l10n.language).save) { saveHermesEndpoint(draft) }
                             .disabled(!valid || draft == hermesURL)
                     }
                     Text(copy.urlHelp).font(.caption).foregroundStyle(valid ? Color.secondary : Color.orange)
+                    if let origin {
+                        switchRow("lock.shield", island.controls, isOn: Binding(
+                            get: { hermesControlOrigin == origin.absoluteString },
+                            set: { hermesControlOrigin = $0 ? origin.absoluteString : "" }
+                        ))
+                        Text(island.controlsHelp).font(.caption).foregroundStyle(.secondary)
+                    }
                     if let status = usage.snapshot.hermesStatus {
                         TimelineView(.periodic(from: .now, by: 15)) { context in
                             switch status {
@@ -211,6 +221,12 @@ struct NotchAgentsSettingsControls: View {
                 .padding(.leading, settingsRowTextInset)
             }
         }
+    }
+
+    private func saveHermesEndpoint(_ value: String) {
+        let origin = HermesSnapshotClient.endpoint(value).flatMap(HermesControl.origin(for:))
+        if origin?.absoluteString != hermesControlOrigin { hermesControlOrigin = "" }
+        hermesURL = value
     }
 
     private var priceCaption: String {

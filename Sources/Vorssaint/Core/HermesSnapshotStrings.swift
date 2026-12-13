@@ -21,7 +21,49 @@ struct HermesSnapshotStrings {
     }
 }
 
+/// English fallback for the new tabs; German is shipped alongside it.
+struct HermesIslandStrings {
+    let language: AppLanguage
+    private func pick(_ en: String, _ de: String) -> String { language == .de ? de : en }
+    var overview: String { pick("Overview", "Übersicht") }
+    var sessions: String { pick("Sessions", "Sitzungen") }
+    var inbox: String { pick("Inbox", "Posteingang") }
+    var back: String { pick("Back to sessions", "Zurück zu den Sitzungen") }
+    var active: String { pick("Active", "Aktiv") }
+    var recent: String { pick("Recent", "Zuletzt aktiv") }
+    var subagents: String { pick("Subagents", "Subagenten") }
+    var parent: String { pick("Parent conversation", "Übergeordnete Sitzung") }
+    var untitled: String { pick("Untitled conversation", "Sitzung ohne Titel") }
+    var noSessions: String { pick("No Hermes conversations yet.", "Noch keine Hermes-Sitzungen.") }
+    var missing: String { pick("This conversation is no longer in the snapshot.", "Diese Sitzung ist nicht mehr im Snapshot.") }
+    var running: String { pick("Running", "Läuft") }
+    var idle: String { pick("Idle", "Inaktiv") }
+    var completed: String { pick("Completed", "Abgeschlossen") }
+    var input: String { pick("Input", "Eingabe") }
+    var output: String { pick("Output", "Ausgabe") }
+    var cacheRead: String { pick("Cache read", "Aus dem Cache") }
+    var cacheWrite: String { pick("Cache write", "In den Cache") }
+    var pending: String { pick("Waiting for you", "Wartet auf dich") }
+    var noPending: String { pick("Nothing is waiting for you.", "Gerade wartet nichts auf dich.") }
+    var approval: String { pick("Approval requested", "Freigabe erforderlich") }
+    var clarification: String { pick("Question", "Rückfrage") }
+    var once: String { pick("Allow once", "Einmal erlauben") }
+    var deny: String { pick("Deny", "Ablehnen") }
+    var answer: String { pick("Answer", "Antworten") }
+    var reply: String { pick("Quick reply", "Schnellantwort") }
+    var steer: String { pick("Send guidance", "Anweisung senden") }
+    var send: String { pick("Send", "Senden") }
+    var sent: String { pick("Response confirmed.", "Antwort bestätigt.") }
+    var unconfirmed: String { pick("Hermes didn’t confirm the response. Check the original conversation before sending again.", "Hermes hat die Antwort nicht bestätigt. Prüfe die ursprüngliche Sitzung, bevor du erneut sendest.") }
+    var fallback: String { pick("Respond in the original Hermes conversation.", "Antworte in der ursprünglichen Hermes-Sitzung.") }
+    var readOnly: String { pick("Read-only. Enable Hermes controls in Settings to respond here.", "Nur Lesen. Erlaube Antworten in den Hermes-Einstellungen, um hier zu antworten.") }
+    var unavailable: String { pick("Inbox unavailable. Check the connection and the Keychain token.", "Posteingang nicht verfügbar. Prüfe die Verbindung und den Token im Schlüsselbund.") }
+    var controls: String { pick("Respond to Hermes from the island", "Aus der Insel an Hermes antworten") }
+    var controlsHelp: String { pick("Approvals, answers and replies require a Keychain token for this server.", "Freigaben und Antworten erfordern einen Token für diesen Server im Schlüsselbund.") }
+}
+
 extension FeatureStrings {
+    static func hermesIsland(_ language: AppLanguage) -> HermesIslandStrings { .init(language: language) }
     static func hermesSnapshot(_ language: AppLanguage) -> HermesSnapshotStrings {
         switch language {
         case .enUS: return .init("Snapshot URL", "Use an HTTPS URL without credentials or query parameters.", "Snapshot unavailable", "Waiting", "Partial history", "Active Hermes subagents")

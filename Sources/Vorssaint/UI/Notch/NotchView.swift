@@ -582,7 +582,7 @@ struct NotchView: View {
             // here would replace.
             case .tools: QuickLauncherView(notchSize: pageSize)
             case .scratchpad: NotchScratchpadView(service: service)
-            case .agents: NotchAgentsView(size: pageSize)
+            case .agents: NotchAgentsView(service: service, size: pageSize)
             case .watch: NotchWatchView(size: pageSize)
             }
         }
