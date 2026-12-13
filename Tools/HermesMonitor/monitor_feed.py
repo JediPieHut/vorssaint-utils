@@ -20,10 +20,10 @@ from typing import cast
 HOST = '127.0.0.1'
 PORT = 18764
 ENDPOINT = '/v1/snapshot'
-DEFAULT_HISTORY_HOURS = 168
-DEFAULT_HISTORY_LIMIT = 100
-MAX_HISTORY_LIMIT = 500
-MAX_LIVE = 256
+DEFAULT_HISTORY_HOURS = 31 * 24
+MAX_SESSIONS = 4000
+DEFAULT_HISTORY_LIMIT = MAX_SESSIONS
+MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024  # HermesSnapshotClient.maximumBytes
 SOCKET_TIMEOUT = 1.5
 MAX_GATEWAY_REPLY = 1024 * 1024
 LOGIN_HEADER = 'Tailscale-User-Login'
@@ -37,7 +37,14 @@ TITLES = {'subagent': 'Subagent', 'cron': 'Scheduled run', 'kanban': 'Kanban run
           'oneshot': 'One-shot run', 'telegram': 'Telegram session'}
 ROW_FIELDS = '''id, source, model, started_at, ended_at, last_activity_at, parent_session_id,
     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-    actual_cost_usd, estimated_cost_usd, cost_status'''
+    actual_cost_usd, estimated_cost_usd, cost_status,
+    (cost_source='subagent' OR EXISTS(SELECT 1 FROM sessions child
+        WHERE child.parent_session_id=s.id AND child.source='subagent')) AS may_include_child_cost'''
+UPDATED_AT = 'MAX(started_at, COALESCE(last_activity_at, 0), COALESCE(ended_at, 0))'
+
+
+class GatewayUnavailable(OSError):
+    pass
 
 
 def gateway_work(path):
@@ -49,35 +56,42 @@ def gateway_work(path):
             conn.connect(str(path))
             peer_pid, peer_uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             if peer_uid != os.getuid() or peer_pid <= 0:
-                return []
+                raise GatewayUnavailable
             conn.sendall(b'{"id":1,"protocol":1,"verb":"active-work"}\n')
             raw = bytearray()
             while len(raw) < MAX_GATEWAY_REPLY:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    return []
+                    raise GatewayUnavailable
                 conn.settimeout(remaining)
                 chunk = conn.recv(min(65536, MAX_GATEWAY_REPLY - len(raw)))
                 if not chunk:
-                    return []
+                    raise GatewayUnavailable
                 raw.extend(chunk)
                 if b'\n' in chunk:
                     break
             if b'\n' not in raw:
-                return []
+                raise GatewayUnavailable
             reply = json.loads(raw.partition(b'\n')[0])
             if (not isinstance(reply, dict) or reply.get('ok') is not True
-                    or reply.get('id') != 1 or reply.get('protocol') != 1):
-                return []
+                    or type(reply.get('id')) is not int or reply['id'] != 1
+                    or type(reply.get('protocol')) is not int or reply['protocol'] != 1):
+                raise GatewayUnavailable
             result = reply.get('result')
             if not isinstance(result, dict) or result.get('pid') != peer_pid:
-                return []
+                raise GatewayUnavailable
             units = result.get('active_work')
             if not isinstance(units, list):
-                return []
-            return [unit for unit in units if isinstance(unit, dict)][:MAX_LIVE]
+                raise GatewayUnavailable
+            for unit in units:
+                if not isinstance(unit, dict) or not isinstance(unit.get('kind'), str) or not unit['kind']:
+                    raise GatewayUnavailable
+                if unit['kind'] in ('chat', 'managed', 'session') and (
+                        not isinstance(unit.get('session'), str) or not unit['session']):
+                    raise GatewayUnavailable
+            return units
     except (OSError, ValueError, RecursionError):
-        return []
+        raise GatewayUnavailable('gateway active-work is unavailable') from None
 
 
 @contextmanager
@@ -128,7 +142,7 @@ def live_children(db, now):
             THEN json_extract(r.record_json, '$.session_id') END
         JOIN session_turn_leases l ON l.conversation_id=s.id
         WHERE r.state='running' AND s.source='subagent' AND s.ended_at IS NULL
-          AND s.hidden=0 AND l.expires_at>? LIMIT ?''', (now, MAX_LIVE))
+          AND s.hidden=0 AND l.expires_at>?''', (now,))
     for sid, pid, started, holder in rows:
         m = TURN_OWNER.match(holder) if isinstance(holder, str) else None
         if not m or m[2] != ns or int(m[1]) != pid or started is None:
@@ -139,8 +153,7 @@ def live_children(db, now):
             yield sid
 
 
-def live_statuses(db, units, now):
-    tables = schema_tables(db)
+def live_statuses(db, tables, units, now):
     active = {}
     for unit in units:
         kind, sid = unit.get('kind'), unit.get('session')
@@ -151,13 +164,14 @@ def live_statuses(db, units, now):
             sid = resolved_route(db, sid) if 'gateway_routing' in tables else None
         if sid:
             status = 'waiting' if unit.get('waiting_for_user') is True else 'running'
-            if active.get(sid) != 'waiting':
-                active[sid] = status
+            elapsed = unit.get('elapsed_s')
+            turn_started = now - elapsed if type(elapsed) in (float, int) and 0 <= elapsed <= now else None
+            old_status, old_started = active.get(sid, ('running', None))
+            active[sid] = ('waiting' if 'waiting' in (old_status, status) else 'running',
+                           turn_started if turn_started is not None else old_started)
     if {'resumable_subagents', 'session_turn_leases'} <= tables:
         for sid in live_children(db, now):
-            if len(active) >= MAX_LIVE:
-                break
-            active.setdefault(sid, 'running')
+            active.setdefault(sid, ('running', None))
     return active
 
 
@@ -172,26 +186,44 @@ def model_id(value):
                      and '://' not in value and not TOKEN_SHAPE.search(value)) else 'unknown'
 
 
-def cost_for(row):
-    for value in (row['actual_cost_usd'], row['estimated_cost_usd']
-                  if row['cost_status'] in ('estimated', 'included') else None):
-        if isinstance(value, (int, float)) and math.isfinite(value) and value >= 0:
-            return value
-    return None
+def usd(value):
+    return value if isinstance(value, (int, float)) and 0 <= value <= 1_000_000_000 else None
 
 
-def session_payload(row, active):
+def cost_for(db, tables, row):
+    actual = usd(row['actual_cost_usd'])
+    if actual is not None:
+        return actual  # Hermes rolls children into estimated cost only.
+    if not row['may_include_child_cost']:
+        return usd(row['estimated_cost_usd']) if row['cost_status'] in ('estimated', 'included') else None
+    if 'session_model_usage' not in tables:
+        return None
+    # Per-model entries are incremental usage. Parent rollups affect absolute estimates.
+    own = []
+    for estimate, actual, status in db.execute('''SELECT estimated_cost_usd, actual_cost_usd, cost_status
+            FROM session_model_usage WHERE session_id=?''', (row['id'],)):
+        if usd(actual) and actual > 0:
+            own.append(actual)
+        elif status in ('estimated', 'included') or (status is None and usd(estimate) and estimate > 0):
+            if (cost := usd(estimate)) is not None:
+                own.append(cost)
+    return usd(math.fsum(own)) if own else None
+
+
+def session_payload(db, tables, row, active):
     ended = row['ended_at']
-    status = active.get(row['id']) if ended is None else 'completed'
+    status, turn_started = active.get(row['id'], ('idle', None)) if ended is None else ('completed', None)
     data = {
         'id': external_id(row['id']), 'title': TITLES.get(row['source'], 'Hermes session'),
         'model': model_id(row['model']), 'started_at': int(row['started_at']),
         'updated_at': int(max(row['started_at'], row['last_activity_at'] or 0, ended or 0)),
-        'status': status or 'idle', 'cost_usd': cost_for(row),
+        'status': status, 'cost_usd': cost_for(db, tables, row),
         'parent_id': external_id(row['parent_session_id']),
     }
     for field in ('input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens'):
         data[field] = max(0, int(row[field] or 0))
+    if turn_started is not None:
+        data['turn_started_at'] = turn_started
     return data
 
 
@@ -199,18 +231,44 @@ def snapshot(home, *, gateway_socket=None, history_hours=DEFAULT_HISTORY_HOURS, 
     units = gateway_work(gateway_socket or (home / 'gateway.sock'))
     now = time.time()
     with open_database(home / 'state.db') as db:
-        active = live_statuses(db, units, now)
+        tables = schema_tables(db)
+        active = live_statuses(db, tables, units, now)
         ids = json.dumps(list(active))
-        live = db.execute(f'''SELECT {ROW_FIELDS} FROM sessions WHERE hidden=0 AND ended_at IS NULL
-            AND id IN (SELECT value FROM json_each(?))''', (ids,)).fetchall()
-        history = db.execute(f'''SELECT {ROW_FIELDS} FROM sessions WHERE hidden=0
-            AND COALESCE(last_activity_at, started_at)>=?
+        live = db.execute(f'''SELECT {ROW_FIELDS} FROM sessions s WHERE hidden=0 AND ended_at IS NULL
+            AND id IN (SELECT value FROM json_each(?))
+            ORDER BY CAST({UPDATED_AT} AS INTEGER) DESC, id LIMIT ?''', (ids, MAX_SESSIONS + 1)).fetchall()
+        live_partial = len(live) > MAX_SESSIONS
+        live = live[:MAX_SESSIONS]
+        history_limit = min(history_limit, MAX_SESSIONS - len(live))
+        history = db.execute(f'''SELECT {ROW_FIELDS} FROM sessions s WHERE hidden=0
+            AND {UPDATED_AT}>=?
             AND (ended_at IS NOT NULL OR id NOT IN (SELECT value FROM json_each(?)))
-            ORDER BY COALESCE(last_activity_at, started_at) DESC, started_at DESC, id LIMIT ?''',
-            (now - history_hours * 3600, ids, history_limit)).fetchall()
-    groups = (sorted((session_payload(row, active) for row in group),
-                     key=lambda s: (-s['updated_at'], s['id'])) for group in (live, history))
-    return {'version': 1, 'generated_at': int(now), 'sessions': [item for group in groups for item in group]}
+            ORDER BY CAST({UPDATED_AT} AS INTEGER) DESC, id LIMIT ?''',
+            (int(now) - history_hours * 3600, ids, history_limit + 1)).fetchall()
+        history_partial = live_partial or len(history) > history_limit or history_hours < DEFAULT_HISTORY_HOURS
+        sessions = [session_payload(db, tables, row, active) for row in live + history[:history_limit]]
+    return {'version': 1, 'generated_at': int(now), 'history_partial': history_partial, 'sessions': sessions}
+
+
+def json_bytes(payload):
+    return json.dumps(payload, allow_nan=False, separators=(',', ':')).encode()
+
+
+def snapshot_bytes(payload):
+    body = json_bytes(payload)
+    if len(body) <= MAX_SNAPSHOT_BYTES:
+        return body
+    # Keep the ordered prefix that fits, with live rows first. Reserve the envelope
+    # and commas before adding rows so the client never receives over its byte cap.
+    envelope = dict(payload, history_partial=True, sessions=[])
+    size = len(json_bytes(envelope))
+    rows = []
+    for row in payload['sessions']:
+        size += len(json_bytes(row)) + bool(rows)
+        if size > MAX_SNAPSHOT_BYTES:
+            break
+        rows.append(row)
+    return json_bytes(dict(envelope, sessions=rows))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -221,7 +279,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def send_json(self, status, payload):
-        body = json.dumps(payload, allow_nan=False, separators=(',', ':')).encode()
+        body = snapshot_bytes(payload) if status == 200 else json_bytes(payload)
         self.send_response(status)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Cache-Control', 'no-store')
@@ -287,8 +345,8 @@ def parse_args(args=None):
     parser.add_argument('--hermes-home', type=Path, default=Path(os.environ.get('HERMES_HOME') or '~/.hermes'),
                         help='Hermes profile directory (default: HERMES_HOME or ~/.hermes)')
     parser.add_argument('--gateway-socket', type=Path, help='Override the gateway control socket path')
-    parser.add_argument('--history-hours', type=bounded_int(1, 720), default=DEFAULT_HISTORY_HOURS)
-    parser.add_argument('--history-limit', type=bounded_int(0, MAX_HISTORY_LIMIT), default=DEFAULT_HISTORY_LIMIT)
+    parser.add_argument('--history-hours', type=bounded_int(1, DEFAULT_HISTORY_HOURS), default=DEFAULT_HISTORY_HOURS)
+    parser.add_argument('--history-limit', type=bounded_int(0, MAX_SESSIONS), default=DEFAULT_HISTORY_LIMIT)
     options = parser.parse_args(args)
     login = options.tailscale_login
     if login is not None and (',' in login or not re.fullmatch(r'[!-~]{1,254}', login)):

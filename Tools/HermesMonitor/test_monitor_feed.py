@@ -19,7 +19,7 @@ CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, model TEXT, title TEXT,
     started_at REAL, last_activity_at REAL, ended_at REAL, hidden INTEGER DEFAULT 0,
     input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
     cache_write_tokens INTEGER, actual_cost_usd REAL, estimated_cost_usd REAL,
-    cost_status TEXT, parent_session_id TEXT);
+    cost_status TEXT, parent_session_id TEXT, cost_source TEXT);
 CREATE TABLE gateway_routing (scope TEXT, session_key TEXT, entry_json TEXT);
 CREATE TABLE resumable_subagents (state TEXT, owner_pid INTEGER, owner_started_at INTEGER,
     record_json TEXT);
@@ -43,7 +43,7 @@ class FeedTest(unittest.TestCase):
         self.now = time.time()
 
     def row(self, i, *, age=1, ended=False, hidden=0, source='local', parent=None, cost_status='estimated'):
-        self.writer.execute('INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', (
+        self.writer.execute('INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)', (
             IDS[i], source, 'openai/gpt-6.2-sol', 'private message text', self.now-age-100,
             self.now-age, self.now-age+0.1 if ended else None, hidden, 4, 3, 2, 1, None,
             0.125, cost_status, parent,
@@ -68,17 +68,20 @@ class FeedTest(unittest.TestCase):
         self.writer.commit()
 
     @contextmanager
-    def gateway(self, work, malformed=False):
+    def gateway(self, work, malformed=False, stalled=False):
         path = self.home / 'gateway.sock'
         with socket.socket(socket.AF_UNIX) as server:
             server.bind(str(path))
             server.listen(1)
             received = []
+            release = threading.Event()
             def run():
                 conn, _ = server.accept()
                 with conn, conn.makefile('rb') as f:
                     received.append(json.loads(f.readline()))
-                    if malformed:
+                    if stalled:
+                        release.wait(3)
+                    elif malformed:
                         conn.sendall(b'{no json}\n')
                     else:
                         conn.sendall(json.dumps({'id': 1, 'protocol': 1, 'ok': True,
@@ -88,6 +91,7 @@ class FeedTest(unittest.TestCase):
             try:
                 yield
             finally:
+                release.set()
                 worker.join(2)
                 path.unlink()
             self.assertEqual(received, [{'id': 1, 'protocol': 1, 'verb': 'active-work'}])
@@ -98,8 +102,9 @@ class FeedTest(unittest.TestCase):
         self.row(2, hidden=1)
         self.writer.execute("INSERT INTO messages VALUES ('private secret transcript')")
         self.writer.commit()
-        result = feed.snapshot(self.home)
-        self.assertEqual(set(result), {'version', 'generated_at', 'sessions'})
+        with self.gateway([]):
+            result = feed.snapshot(self.home)
+        self.assertEqual(set(result), {'version', 'generated_at', 'history_partial', 'sessions'})
         self.assertEqual(result['version'], 1)
         self.assertIs(type(result['generated_at']), int)
         rows = {r['id']: r for r in result['sessions']}
@@ -139,15 +144,17 @@ class FeedTest(unittest.TestCase):
             rows = {r['id']: r for r in feed.snapshot(self.home, history_limit=0)['sessions']}
         self.assertEqual(set(rows), {IDS[1]})
         self.assertEqual((rows[IDS[1]]['status'], rows[IDS[1]]['parent_id']), ('running', IDS[0]))
-        rows = {r['id']: r for r in feed.snapshot(self.home, history_limit=0)['sessions']}
+        self.assertNotIn('turn_started_at', rows[IDS[1]])
+        with self.gateway([]):
+            rows = {r['id']: r for r in feed.snapshot(self.home, history_limit=0)['sessions']}
         self.assertEqual(set(rows), {IDS[1]})
 
-    def test_bounded_history_malformed_gateway_and_no_stale_state_fallback(self):
+    def test_bounded_history_ignores_stale_gateway_state(self):
         for i in range(5):
             self.row(i, age=i+10)
         self.row(5, age=100000)
         (self.home/'gateway_state.json').write_text(json.dumps({'active_work': [{'kind': 'managed', 'session': IDS[0]}]}))
-        with self.gateway([], malformed=True):
+        with self.gateway([]):
             rows = feed.snapshot(self.home, history_limit=2, history_hours=1)['sessions']
         self.assertEqual([r['id'] for r in rows], IDS[:2])
         self.assertEqual({r['status'] for r in rows}, {'idle'})
@@ -156,8 +163,8 @@ class FeedTest(unittest.TestCase):
         with feed.open_database(self.db) as db:
             with self.assertRaises(sqlite3.OperationalError):
                 db.execute('DELETE FROM sessions')
-        with self.assertRaises(sqlite3.OperationalError):
-            feed.snapshot(self.home/'missing')
+        with self.gateway([]), self.assertRaises(sqlite3.OperationalError):
+            feed.snapshot(self.home/'missing', gateway_socket=self.home/'gateway.sock')
         self.assertFalse((self.home/'missing/state.db').exists())
 
     def request(self, port, method, path, headers):
@@ -188,7 +195,8 @@ class FeedTest(unittest.TestCase):
                             [(name, login), (name, 'wrong')], [(name, f'{login}, {login}')]):
                 status, cache, body = self.request(port, 'GET', '/v1/snapshot', headers)
                 self.assertEqual((status, cache, body), (403, 'no-store', {'error': 'forbidden'}))
-            self.assertEqual(self.request(port, 'GET', '/v1/snapshot', [(name, login)])[0], 200)
+            with self.gateway([]):
+                self.assertEqual(self.request(port, 'GET', '/v1/snapshot', [(name, login)])[0], 200)
             self.assertEqual(self.request(port, 'GET', '/elsewhere', [(name, login)])[0], 404)
             self.assertEqual(self.request(port, 'POST', '/v1/snapshot', [(name, login)])[0], 405)
 
@@ -199,11 +207,13 @@ class FeedTest(unittest.TestCase):
             self.assertEqual(exc.exception.code, 2)
         self.assertTrue(feed.parse_args(['--allow-unauthenticated-local']).allow_unauthenticated_local)
         with self.server(login=None) as port:
-            self.assertEqual(self.request(port, 'GET', '/v1/snapshot', [])[0], 200)
+            with self.gateway([]):
+                self.assertEqual(self.request(port, 'GET', '/v1/snapshot', [])[0], 200)
             with self.writer:
                 self.writer.execute('DROP TABLE sessions')
-            self.assertEqual(self.request(port, 'GET', '/v1/snapshot', []),
-                             (503, 'no-store', {'error': 'snapshot unavailable'}))
+            with self.gateway([]):
+                self.assertEqual(self.request(port, 'GET', '/v1/snapshot', []),
+                                 (503, 'no-store', {'error': 'snapshot unavailable'}))
 
 
 if __name__ == '__main__':
