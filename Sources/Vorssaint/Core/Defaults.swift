@@ -962,6 +962,8 @@ enum DefaultsKey {
     static let notchAgentsOpenCode = "notchAgentsOpenCode"
     static let notchAgentsCopilot = "notchAgentsCopilot"
     static let notchAgentsCursor = "notchAgentsCursor"
+    static let notchAgentsHermes = "notchAgentsHermes"
+    static let notchAgentsHermesSnapshotURL = "notchAgentsHermesSnapshotURL"
     static let notchAgentsCardOrder = "notchAgentsCardOrder"
     static let notchAgentsHiddenCards = "notchAgentsHiddenCards"
     static let notchAgentsPeriod = "notchAgentsPeriod"
@@ -1582,6 +1584,8 @@ enum Defaults {
         DefaultsKey.notchAgentsOpenCode: true,
         DefaultsKey.notchAgentsCopilot: true,
         DefaultsKey.notchAgentsCursor: true,
+        DefaultsKey.notchAgentsHermes: false,
+        DefaultsKey.notchAgentsHermesSnapshotURL: "",
         DefaultsKey.notchAgentsCardOrder: "",
         DefaultsKey.notchAgentsHiddenCards: "",
         DefaultsKey.notchAgentsPeriod: AgentPeriod.today.rawValue,

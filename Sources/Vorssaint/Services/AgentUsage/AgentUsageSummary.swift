@@ -109,6 +109,8 @@ struct AgentUsageSnapshot: Equatable {
     var limits: [AgentProvider: AgentLimits] = [:]
     var plans: [AgentProvider: AgentPlan] = [:]
     var live: [AgentLiveSession] = []
+    var hermesWaiting: [AgentLiveSession] = []
+    var hermesStatus: HermesSnapshotState.Connection?
     var claudeBlock: AgentBlock?
     /// The last half hour, scaled to an hour.
     var burnRate: [AgentProvider: AgentTotals] = [:]

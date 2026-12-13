@@ -87,8 +87,14 @@ enum NotchAgentSupport {
 
     static func providers(in defaults: UserDefaults = .standard) -> [AgentProvider] {
         AgentProvider.allCases.filter {
-            defaults.object(forKey: key(for: $0)) as? Bool ?? true
+            if $0 == .hermes { return hermesEndpoint(in: defaults) != nil }
+            return defaults.object(forKey: key(for: $0)) as? Bool ?? true
         }
+    }
+
+    static func hermesEndpoint(in defaults: UserDefaults = .standard) -> URL? {
+        guard defaults.bool(forKey: DefaultsKey.notchAgentsHermes) else { return nil }
+        return HermesSnapshotClient.endpoint(defaults.string(forKey: DefaultsKey.notchAgentsHermesSnapshotURL) ?? "")
     }
 
     static func pageProviders(snapshot: AgentUsageSnapshot, hasCodexAccounts: Bool, hasClaudeAccount: Bool,
@@ -108,6 +114,7 @@ enum NotchAgentSupport {
         case .opencode: return DefaultsKey.notchAgentsOpenCode
         case .copilot: return DefaultsKey.notchAgentsCopilot
         case .cursor: return DefaultsKey.notchAgentsCursor
+        case .hermes: return DefaultsKey.notchAgentsHermes
         }
     }
 
@@ -253,7 +260,7 @@ enum NotchAgentSupport {
                 return partial && tokens == 0 ? "—" : prefix + AgentFormat.tokens(tokens)
             }
             let cost = metered.reduce(0) { $0 + $1.cost }
-            return AgentFormat.cost(cost, partial: partial)
+            return AgentFormat.cost(cost, partial: partial || metered.contains { !$0.hasKnownCost })
         case .limit:
             guard let provider = AgentProvider.allCases.first(where: { provider in live.contains { $0.provider == provider } }),
                   let window = focusedLimit(snapshot.limits[provider], focus: focus, now: now) else { return elapsed() }
@@ -272,7 +279,7 @@ enum NotchAgentSupport {
                                             tokens: AgentTokens(input: 1_180_000, output: 20_000), cost: 4.56)]
         }
         let working = AgentProvider.allCases.first { provider in sample.live.contains { $0.provider == provider } } ?? provider
-        if working != .cursor, focusedLimit(sample.limits[working], focus: focus, now: now) == nil {
+        if working != .cursor, working != .hermes, focusedLimit(sample.limits[working], focus: focus, now: now) == nil {
             sample.limits[working] = AgentLimits(provider: working, windows: [
                 AgentLimitWindow(id: "example-session", kind: .session, minutes: 300, scope: nil,
                                  usedPercent: 32, resetsAt: now.addingTimeInterval(3600)),
@@ -332,6 +339,7 @@ enum NotchAgentSupport {
                 ? [NotchAgentTile(card: .resets, provider: .codex, namesDefaultAccount: !codexAccounts.isEmpty)] : []
             case .live:
                 let working = snapshot.live.contains { providers.contains($0.provider) }
+                    || (providers.contains(.hermes) && !snapshot.hermesWaiting.isEmpty)
                 return [NotchAgentTile(card: .live, provider: nil, idleProviderCount: working ? 0 : providers.count)]
             default: return [NotchAgentTile(card: card, provider: nil)]
             }

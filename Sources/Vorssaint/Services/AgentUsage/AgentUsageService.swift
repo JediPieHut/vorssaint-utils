@@ -47,6 +47,7 @@ final class AgentUsageService: ObservableObject {
     private static let saveInterval: TimeInterval = 5 * 60
 
     private let queue = DispatchQueue(label: "com.vorssaint.agent-usage", qos: .utility, autoreleaseFrequency: .workItem)
+    private lazy var hermes = HermesSnapshotMonitor(queue: queue) { [weak self] in self?.schedulePublish() }
     private let home = FileManager.default.homeDirectoryForCurrentUser
 
     /// Lets a stop end a first read that is still going on the queue.
@@ -124,7 +125,7 @@ final class AgentUsageService: ObservableObject {
     func syncWithPreferences() {
         CodexProfileLimitsService.shared.synchronize()
         guard NotchAgentSupport.isEnabled() else { stop(); return }
-        let wanted = NotchAgentSupport.providers()
+        let wanted = NotchAgentSupport.providers().filter { $0 != .hermes }
         let profile = ClaudeAccountProfile.selected()
         let showingPage = pageVisible
         // An agent turned off is no longer read at all, and one turned on is
@@ -145,6 +146,8 @@ final class AgentUsageService: ObservableObject {
         } else if paused {
             resume()
         }
+        let endpoint = NotchAgentSupport.hermesEndpoint()
+        queue.async { [self] in hermes.configure(endpoint) }
         syncPrices()
         refreshClaudeLimits()
     }
@@ -163,6 +166,7 @@ final class AgentUsageService: ObservableObject {
         timer?.invalidate()
         timer = nil
         queue.async { [self] in
+            hermes.pause()
             poller?.cancel()
             poller = nil
             watcher?.stop()
@@ -210,6 +214,7 @@ final class AgentUsageService: ObservableObject {
         claudeAccountIdentity = nil
         queue.async { [self] in
             readerSession = -1
+            hermes.configure(nil)
             readerCancellation = nil
             poller?.cancel()
             poller = nil
@@ -542,7 +547,7 @@ final class AgentUsageService: ObservableObject {
     /// working turn with it.
     @discardableResult
     private func read(_ changedPath: String, provider: AgentProvider, cursorRoot: URL? = nil) -> Bool {
-        guard let cancellation = readerCancellation, !cancellation.isCancelled else { return false }
+        guard let cancellation = readerCancellation, !cancellation.isCancelled, let reader = provider.reader else { return false }
         if provider == .cursor {
             guard let root = cursorRoot ?? watchedRoots.first(where: { $0.provider == .cursor })?.url,
                   AgentLogRoot(provider: .cursor, url: root).accepts(changedPath) else { return false }
@@ -566,7 +571,7 @@ final class AgentUsageService: ObservableObject {
         let consume: (Data) -> Void = { [self] line in
             // Apply in log order while the chunk is alive instead of retaining
             // every parsed entry until a potentially multi-gigabyte file ends.
-            let entries = provider.reader.parse(line, state: &cursor.state, now: now)
+            let entries = reader.parse(line, state: &cursor.state, now: now)
             guard !entries.isEmpty else { return }
             changed = true
             let isSubagent = provider == .opencode && !cursor.state.parentSession.isEmpty
@@ -578,7 +583,7 @@ final class AgentUsageService: ObservableObject {
                                        parent: parent, modified: cursor.modified, now: now)
             finished.forEach(report)
         }
-        if provider.reader.readsFullHistoryFirst && cursor.offset == 0 {
+        if reader.readsFullHistoryFirst && cursor.offset == 0 {
             AgentLogReader.readCopilotHistory(cursor, shouldContinue: { !cancellation.isCancelled }, line: consume)
         } else {
             AgentLogReader.readAppended(cursor, since: now.addingTimeInterval(-Self.horizon),
@@ -711,11 +716,17 @@ final class AgentUsageService: ObservableObject {
         if let codex = AgentPlans.codex(planType: store.codexPlan) { plans[.codex] = codex }
         let hasCursor = watchedRoots.contains { $0.provider == .cursor }
         let transcripts = hasCursor ? cursors.values.filter { $0.provider == .cursor } : []
-        let next = store.snapshot(plans: plans, providers: enabled, now: Date(), cursorProjectsFound: hasCursor,
-                                  cursorActivity: transcripts.map { $0.transcriptActivity(in: store) },
-                                  cursorLastActivity: transcripts.compactMap(\.state.cursorLastActivity).max())
+        let calendar = Calendar.current
+        var merged = store.snapshot(plans: plans, providers: enabled, now: Date(), calendar: calendar,
+                                    cursorProjectsFound: hasCursor,
+                                    cursorActivity: transcripts.map { $0.transcriptActivity(in: store) },
+                                    cursorLastActivity: transcripts.compactMap(\.state.cursorLastActivity).max())
+        // Keep budget alerts on per-request readings; a remote session's
+        // cumulative cost can move between days when the session resumes.
+        checkBudget(merged)
+        hermes.state?.include(in: &merged, calendar: calendar)
+        let next = merged
         published = next
-        checkBudget(next)
         let checked = enabled.contains(.claude) ? claudeAppSamples.last(where: {
             claudeOrganization == nil || $0.organization == nil || $0.organization == claudeOrganization
         })?.date : nil

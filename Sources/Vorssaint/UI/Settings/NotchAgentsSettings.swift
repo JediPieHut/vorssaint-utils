@@ -14,6 +14,9 @@ struct NotchAgentsSettingsControls: View {
     @AppStorage(DefaultsKey.notchAgentsOpenCode) private var opencode = true
     @AppStorage(DefaultsKey.notchAgentsCopilot) private var copilot = true
     @AppStorage(DefaultsKey.notchAgentsCursor) private var cursor = true
+    @AppStorage(DefaultsKey.notchAgentsHermes) private var hermes = false
+    @AppStorage(DefaultsKey.notchAgentsHermesSnapshotURL) private var hermesURL = ""
+    @State private var hermesDraft = ""
     @AppStorage(DefaultsKey.notchAgentsCardOrder) private var cardOrder = ""
     @AppStorage(DefaultsKey.notchAgentsHiddenCards) private var hiddenCards = ""
     @AppStorage(DefaultsKey.notchAgentsLimitDisplay) private var limitDisplay = NotchAgentLimitDisplay.remaining.rawValue
@@ -52,6 +55,7 @@ struct NotchAgentsSettingsControls: View {
             providerRow(.opencode, isOn: $opencode)
             providerRow(.copilot, isOn: $copilot)
             providerRow(.cursor, isOn: $cursor)
+            hermesSettings
             if claude { ClaudeAccountSettings() }
             if codex { CodexAccountsSettings() }
 
@@ -103,7 +107,7 @@ struct NotchAgentsSettingsControls: View {
                                       display: NotchAgentLimitDisplay(rawValue: limitDisplay) ?? .remaining,
                                       focus: NotchAgentLimitFocus(rawValue: limitFocus) ?? .mostUsed,
                                       provider: claude ? .claude : codex ? .codex : opencode ? .opencode
-                                        : copilot ? .copilot : .cursor)
+                                        : copilot ? .copilot : cursor ? .cursor : .hermes)
                     .padding(.leading, settingsRowTextInset)
             }
 
@@ -154,11 +158,13 @@ struct NotchAgentsSettingsControls: View {
         }
         .toggleStyle(.switch)
         .onAppear {
+            hermesDraft = hermesURL
             findRoots()
             // An agent turned off is not read at all, not even for its status.
             if claude { findClaudeApp() }
         }
         .onChange(of: claude) { _, on in if on { findClaudeApp() } }
+        .onChange(of: hermesURL) { _, value in hermesDraft = value }
         .onChange(of: claudeProfile) { _, _ in
             claudeAppFileCheck = nil
             findRoots()
@@ -168,8 +174,42 @@ struct NotchAgentsSettingsControls: View {
         // Cards and agents set the page's height, and the live reading the
         // closed island's width, which the island follows.
         .onChange(of: [cardOrder, hiddenCards, String(claude), String(codex), String(opencode), String(copilot),
-                       String(cursor), String(liveActivity), readout, limitDisplay, limitFocus]) { _, _ in
+                       String(cursor), String(hermes), hermesURL, String(liveActivity), readout, limitDisplay, limitFocus]) { _, _ in
             NotchService.shared.syncWithPreferences()
+        }
+    }
+
+    private var hermesSettings: some View {
+        let copy = FeatureStrings.hermesSnapshot(l10n.language)
+        let draft = hermesDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let valid = draft.isEmpty || HermesSnapshotClient.endpoint(draft) != nil
+        return VStack(alignment: .leading, spacing: 6) {
+            switchRow(AgentProvider.hermes.symbol, AgentProvider.hermes.displayName, isOn: $hermes)
+            if hermes {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        TextField(copy.url, text: $hermesDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit { if valid { hermesURL = draft } }
+                        Button(FeatureStrings.clipboard(l10n.language).save) { hermesURL = draft }
+                            .disabled(!valid || draft == hermesURL)
+                    }
+                    Text(copy.urlHelp).font(.caption).foregroundStyle(valid ? Color.secondary : Color.orange)
+                    if let status = usage.snapshot.hermesStatus {
+                        TimelineView(.periodic(from: .now, by: 15)) { context in
+                            switch status {
+                            case .checking: Text(text.loading)
+                            case .current(let date): Text(text.updated(relative(date, now: context.date)))
+                            case .unavailable(let date):
+                                Text(date.map { copy.unavailable + " · " + text.updated(relative($0, now: context.date)) }
+                                     ?? copy.unavailable)
+                            }
+                        }
+                        .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.leading, settingsRowTextInset)
+            }
         }
     }
 
@@ -263,7 +303,8 @@ struct NotchAgentsSettingsControls: View {
             Spacer(minLength: 12)
             // One agent stays on; turning the section off stops all.
             Toggle(provider.displayName, isOn: isOn).labelsHidden().toggleStyle(.switch)
-                .disabled(isOn.wrappedValue && [claude, codex, opencode, copilot, cursor].filter { $0 }.count <= 1)
+                .disabled(isOn.wrappedValue && NotchAgentSupport.hermesEndpoint() == nil
+                          && [claude, codex, opencode, copilot, cursor].filter { $0 }.count <= 1)
         }
     }
 

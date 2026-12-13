@@ -22,6 +22,7 @@ enum NotchAgentTests {
         CopilotAgentTests.run(suite)
         CursorAgentTests.run(suite)
         HarnessReaderContractTests.run(suite)
+        HermesSnapshotTests.run(suite)
         timestamps(suite)
         summary(suite)
         AgentUsageSummaryCacheTests.run(suite)
@@ -3291,6 +3292,17 @@ enum NotchAgentTests {
                                                      in: defaults) == [.claude],
                      "an existing directory or prior activity cannot bring a disabled Cursor back onto the page")
         suite.expect(NotchAgentSupport.providers(in: defaults) == [.claude], "multiple agents can be left out")
+        defaults.set("https://gateway.example.test/snapshot", forKey: DefaultsKey.notchAgentsHermesSnapshotURL)
+        suite.expect(NotchAgentSupport.hermesEndpoint(in: defaults) == nil
+                        && !NotchAgentSupport.providers(in: defaults).contains(.hermes), "saving a URL does not opt in")
+        defaults.set(true, forKey: DefaultsKey.notchAgentsHermes)
+        suite.expect(NotchAgentSupport.hermesEndpoint(in: defaults)?.host == "gateway.example.test"
+                        && NotchAgentSupport.providers(in: defaults).contains(.hermes) && !AgentProvider.hermes.reportsLimits,
+                     "an opted-in HTTPS endpoint enables Hermes without a limits card")
+        defaults.set("http://gateway.example.test/snapshot", forKey: DefaultsKey.notchAgentsHermesSnapshotURL)
+        suite.expect(NotchAgentSupport.hermesEndpoint(in: defaults) == nil, "an invalid saved endpoint does not enable polling")
+        suite.expect(SettingsBackupSupport.exportKeys().isDisjoint(with: [DefaultsKey.notchAgentsHermes, DefaultsKey.notchAgentsHermesSnapshotURL]),
+                     "private endpoint and opt-in do not travel in settings backups")
         defaults.set("unknown", forKey: DefaultsKey.notchAgentsLimitFocus)
         suite.expect(NotchAgentSupport.limitFocus(in: defaults) == .mostUsed, "an unknown limit choice shows the most used")
         defaults.set(NotchAgentLimitFocus.weekly.rawValue, forKey: DefaultsKey.notchAgentsLimitFocus)
@@ -3386,6 +3398,8 @@ enum NotchAgentTests {
     private static func formatting(_ suite: TestSuite) {
         for language in AppLanguage.allCases {
             let copy = FeatureStrings.notchAgents(language)
+            LocalizationTests.check(FeatureStrings.hermesSnapshot(language), against: FeatureStrings.hermesSnapshot(.enUS),
+                                    name: "Hermes snapshot (\(language.rawValue))", suite: suite)
             let lists = [copy.hubDescription, copy.settingsDescription, copy.empty, FeatureStrings.notchEditor(language).agentsSummary]
             suite.expect(lists.allSatisfy { $0.components(separatedBy: "Cursor").count == 2 },
                          "each provider list names Cursor once in \(language.rawValue)")

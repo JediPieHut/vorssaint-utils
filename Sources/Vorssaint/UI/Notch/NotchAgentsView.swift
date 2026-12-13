@@ -124,7 +124,8 @@ struct NotchAgentsView: View {
         case .spend:
             NotchAgentSpendCard(snapshot: snapshot, providers: providers, period: shown, text: text)
         case .live:
-            NotchAgentLiveCard(snapshot: snapshot, providers: providers, text: text)
+            NotchAgentLiveCard(snapshot: snapshot, providers: providers, text: text,
+                               hermesText: FeatureStrings.hermesSnapshot(l10n.language))
         case .trend:
             NotchAgentTrendCard(snapshot: snapshot, providers: providers, period: shown, text: text)
         case .models:
@@ -610,27 +611,37 @@ private struct NotchAgentLiveCard: View {
     let snapshot: AgentUsageSnapshot
     let providers: [AgentProvider]
     let text: NotchAgentStrings
+    let hermesText: HermesSnapshotStrings
     @Environment(\.locale) private var locale
 
     var body: some View {
         let live = snapshot.live.filter { providers.contains($0.provider) }
+        let waiting = providers.contains(.hermes) ? snapshot.hermesWaiting : []
+        let tasks = live + waiting
         NotchAgentCardChrome {
             VStack(alignment: .leading, spacing: 7) {
                 NotchAgentCardHeader(title: text.liveCard, symbol: NotchAgentCard.live.symbol,
                                      tint: live.first?.provider.tint ?? .secondary) {
                     HStack(spacing: 4) {
-                        if live.count > 2 { NotchAgentChip(text: "+\(live.count - 2)") }
+                        if !tasks.isEmpty, providers.contains(.hermes), case .unavailable? = snapshot.hermesStatus {
+                            Image(systemName: "wifi.slash")
+                                .help(AgentProvider.hermes.displayName + ": " + hermesText.unavailable)
+                                .accessibilityLabel(AgentProvider.hermes.displayName + ": " + hermesText.unavailable)
+                        }
+                        if tasks.count > 2 { NotchAgentChip(text: "+\(tasks.count - 2)") }
                         if let first = live.first { NotchAgentPulse(tint: first.provider.tint, size: 5) }
                     }
                 }
-                if live.isEmpty {
+                if tasks.isEmpty {
                     VStack(alignment: .leading, spacing: 5) {
                         ForEach(providers) { idleRow($0) }
                     }
                 } else {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         VStack(alignment: .leading, spacing: 5) {
-                            ForEach(live.prefix(2)) { row($0, now: context.date) }
+                            ForEach(tasks.prefix(2)) { task in
+                                row(task, now: context.date, waiting: waiting.contains { $0.id == task.id })
+                            }
                         }
                     }
                 }
@@ -638,16 +649,16 @@ private struct NotchAgentLiveCard: View {
         }
     }
 
-    private func row(_ session: AgentLiveSession, now: Date) -> some View {
+    private func row(_ session: AgentLiveSession, now: Date, waiting: Bool) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 4) {
-                NotchAgentGlyph(provider: session.provider, size: 9)
+                NotchAgentGlyph(provider: session.provider, size: 9, working: !waiting)
                 Text(session.project.isEmpty ? session.provider.displayName : session.project)
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
-                Text(AgentFormat.clock(now.timeIntervalSince(session.started)))
+                Text(waiting ? hermesText.waiting : AgentFormat.clock(now.timeIntervalSince(session.started)))
                     .font(.system(size: 11, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(session.provider.tint)
@@ -674,13 +685,21 @@ private struct NotchAgentLiveCard: View {
             NotchAgentGlyph(provider: provider, size: 9, working: false)
             Text(provider.displayName).font(.system(size: 10.5, weight: .medium))
             Spacer(minLength: 4)
-            Text(snapshot.lastActivity[provider].map {
-                $0.formatted(.relative(presentation: .named, unitsStyle: .abbreviated).locale(locale))
-            } ?? text.idle)
+            Text(idleStatus(provider))
                 .font(.system(size: 9.5))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
+    }
+
+    private func idleStatus(_ provider: AgentProvider) -> String {
+        if provider == .hermes {
+            if case .unavailable? = snapshot.hermesStatus { return hermesText.unavailable }
+            if snapshot.hermesStatus == .checking { return text.loading }
+        }
+        return snapshot.lastActivity[provider].map {
+            $0.formatted(.relative(presentation: .named, unitsStyle: .abbreviated).locale(locale))
+        } ?? text.idle
     }
 }
 
