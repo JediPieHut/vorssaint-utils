@@ -153,6 +153,17 @@ enum NotchAgentLimitReadingTests {
         let day = today.formatted(.dateTime.day().month(.abbreviated).locale(locale))
         suite.expect(announces(activity, minimum) && announces(activity, day + " · " + AgentFormat.cost(2)),
                      "Activity announces the map's minimum while keeping its fully priced busiest day exact")
+        let warning = FeatureStrings.hermesSnapshot(.enUS).partialHistory
+        let partialTrend = nodes(NotchAgentTrendCard(snapshot: history, providers: [.hermes], period: .week,
+                                                     text: text, partialHistory: warning))
+        let partialActivity = nodes(NotchAgentActivityCard(snapshot: history, text: text, partialHistory: warning))
+        let partialModels = nodes(NotchAgentShareCard(title: text.modelsCard, symbol: NotchAgentCard.models.symbol,
+                                                      shares: history.usage(.week).models, byCost: false,
+                                                      text: text, partialHistory: warning))
+        suite.expect([partialTrend, partialActivity, partialModels].allSatisfy { announces($0, warning) },
+                     "the usage cards expose the visible history warning to accessibility")
+        suite.expect(!announces(trend, warning) && !announces(activity, warning),
+                     "missing price data alone does not show the history warning")
         let tokens = text.tokens(AgentFormat.tokens(100))
         let missingToday = CursorTranscriptActivity(project: metered.project,
                                                     minutes: IndexSet(integer: Int(today.timeIntervalSince1970 / 60)))

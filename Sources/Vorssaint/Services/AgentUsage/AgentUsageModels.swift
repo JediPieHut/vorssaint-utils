@@ -155,6 +155,9 @@ struct AgentLiveSession: Equatable, Identifiable {
     var tokens: AgentTokens
     var cost: Double
     var hasKnownCost = true
+    var hasKnownTurnStart = true
+
+    var turnStart: Date? { hasKnownTurnStart ? started : nil }
 }
 
 /// Something worth a moment in the closed island.

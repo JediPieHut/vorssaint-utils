@@ -245,7 +245,11 @@ enum NotchAgentSupport {
                              display: NotchAgentLimitDisplay, focus: NotchAgentLimitFocus = .mostUsed,
                              now: Date) -> String {
         let live = snapshot.live
-        func elapsed() -> String { AgentFormat.clock(now.timeIntervalSince(live.map(\.started).min() ?? now)) }
+        func elapsed() -> String {
+            if live.isEmpty { return AgentFormat.clock(0) }
+            guard let start = live.compactMap(\.turnStart).min() else { return "—" }
+            return AgentFormat.clock(now.timeIntervalSince(start))
+        }
         switch readout {
         case .elapsed:
             return elapsed()

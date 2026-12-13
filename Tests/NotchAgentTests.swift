@@ -2586,13 +2586,21 @@ enum NotchAgentTests {
                                  "the Cursor preview shows elapsed time and leaves unavailable usage readings empty")
                     continue
                 }
-                let used = focus == .session ? 0.32 : 0.57
-                suite.expect(NotchAgentSupport.stripReading(sample, readout: .limit, display: .used, focus: focus, now: now)
-                                == AgentFormat.percent(used),
-                             "\(provider.rawValue) settings preview illustrates the selected \(focus.rawValue) limit without account data")
-                suite.expect(NotchAgentSupport.stripReading(sample, readout: .limit, display: .remaining, focus: focus, now: now)
-                                == AgentFormat.percent(1 - used),
-                             "settings limit preview respects remaining versus used")
+                if provider == .hermes {
+                    suite.expect(sample.limits.isEmpty, "Hermes does not invent a plan limit for the preview")
+                    for display in [NotchAgentLimitDisplay.used, .remaining] {
+                        suite.expect(NotchAgentSupport.stripReading(sample, readout: .limit, display: display, focus: focus, now: now) == "12:34",
+                                     "Hermes shows elapsed time instead of a quota for \(focus.rawValue) / \(display.rawValue)")
+                    }
+                } else {
+                    let used = focus == .session ? 0.32 : 0.57
+                    suite.expect(NotchAgentSupport.stripReading(sample, readout: .limit, display: .used, focus: focus, now: now)
+                                    == AgentFormat.percent(used),
+                                 "\(provider.rawValue) settings preview illustrates the selected \(focus.rawValue) limit without account data")
+                    suite.expect(NotchAgentSupport.stripReading(sample, readout: .limit, display: .remaining, focus: focus, now: now)
+                                    == AgentFormat.percent(1 - used),
+                                 "settings limit preview respects remaining versus used")
+                }
                 suite.expect(empty.live.isEmpty && empty.limits.isEmpty,
                              "preview examples never populate the real usage snapshot")
                 suite.expect(NotchAgentSupport.stripReading(sample, readout: .elapsed, display: .remaining, now: now) == "12:34"
@@ -2602,6 +2610,13 @@ enum NotchAgentTests {
             }
         }
         let short = snapshot([session(.claude, startedAgo: 754)])
+        var remote = AgentUsageSnapshot(live: [session(.hermes, startedAgo: 86_400)])
+        remote.live[0].hasKnownTurnStart = false
+        suite.expect(NotchAgentSupport.stripReading(remote, readout: .elapsed, display: .remaining, now: now) == "—",
+                     "an old Hermes session without a known turn start has no elapsed reading")
+        remote.live.append(session(.claude, startedAgo: 754))
+        suite.expect(NotchAgentSupport.stripReading(remote, readout: .elapsed, display: .remaining, now: now) == "12:34",
+                     "unknown Hermes elapsed time does not displace a known local turn start")
         var mixed = short
         mixed.live.append(AgentLiveSession(id: "cursor", provider: .cursor, started: now, lastActivity: now,
                                            model: "", project: "", tokens: AgentTokens(), cost: 0))

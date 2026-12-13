@@ -111,6 +111,8 @@ struct AgentUsageSnapshot: Equatable {
     var live: [AgentLiveSession] = []
     var hermesWaiting: [AgentLiveSession] = []
     var hermesStatus: HermesSnapshotState.Connection?
+    var hermesHistoryPartial = false
+    var hermesGroupedRunningCount = 0
     var claudeBlock: AgentBlock?
     /// The last half hour, scaled to an hour.
     var burnRate: [AgentProvider: AgentTotals] = [:]
@@ -123,6 +125,19 @@ struct AgentUsageSnapshot: Equatable {
 
     func usage(_ period: AgentPeriod) -> AgentPeriodUsage { periods[period] ?? AgentPeriodUsage() }
     func working(_ provider: AgentProvider) -> [AgentLiveSession] { live.filter { $0.provider == provider } }
+
+    /// Keep actionable waits within the Now card's two visible rows.
+    func nowTasks(providers: [AgentProvider]) -> [NowTask] {
+        let waiting = providers.contains(.hermes) ? hermesWaiting : []
+        return waiting.map { NowTask(session: $0, waiting: true) }
+            + live.filter { providers.contains($0.provider) }.map { NowTask(session: $0, waiting: false) }
+    }
+
+    struct NowTask: Identifiable {
+        let session: AgentLiveSession
+        let waiting: Bool
+        var id: String { session.id }
+    }
 
     var historyTotal: AgentTotals {
         days.reduce(into: AgentTotals(includesUnmeteredCursorActivity: hasUndatedCursorActivity)) { $0 += $1.total }

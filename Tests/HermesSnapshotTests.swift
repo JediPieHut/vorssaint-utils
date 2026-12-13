@@ -81,6 +81,64 @@ enum HermesSnapshotTests {
         let unavailable = HTTPURLResponse(url: url, statusCode: 503, httpVersion: nil, headerFields: nil)!
         suite.expect((try? HermesSnapshotClient.decode(body, response: unavailable)) == nil, "HTTP errors never become snapshots")
         lifecycle(suite, first: first)
+        reviewContract(suite, response: response, unavailable: unavailable, baseline: baseline, calendar: calendar)
+    }
+
+    private static func reviewContract(_ suite: TestSuite, response: HTTPURLResponse, unavailable: HTTPURLResponse,
+                                       baseline: AgentUsageSnapshot, calendar: Calendar) {
+        let rows = [row("root", status: "running", input: 20, turn: "1799999998.5"),
+                    row("child", status: "running", input: 5, parent: "root"),
+                    row("grandchild", status: "running", input: 5, parent: "child"),
+                    row("waiting", status: "waiting", input: 10),
+                    row("other", status: "running", input: 10)]
+        func decode(_ data: Data, _ http: HTTPURLResponse = response) -> HermesSnapshot? {
+            try? HermesSnapshotClient.decode(data, response: http)
+        }
+        var state = HermesSnapshotState()
+        func apply(_ value: HermesSnapshot?) -> AgentUsageSnapshot {
+            state.receive(value, now: baseline.now)
+            var snapshot = baseline
+            state.include(in: &snapshot, calendar: calendar)
+            return snapshot
+        }
+        let current = apply(decode(payload(rows, partial: "true")))
+        let tasks = current.nowTasks(providers: [.hermes])
+        suite.expect(tasks.count == 3 && tasks.first?.session.id == "hermes:waiting" && tasks.first?.waiting == true,
+                     "waiting is visible ahead of two running tasks, without joining the live strip")
+        suite.expect(current.hermesGroupedRunningCount == 2, "running children and grandchildren remain visible as a count")
+        suite.expect(current.live.first { $0.id == "hermes:root" }?.turnStart == Date(timeIntervalSince1970: 1_799_999_998.5),
+                     "live elapsed starts at the fractional turn timestamp")
+        suite.expect(current.live.first { $0.id == "hermes:other" }?.turnStart == nil,
+                     "legacy snapshots do not present session age as elapsed turn time")
+        suite.expect(current.hermesHistoryPartial && current.usage(.today).byProvider[.hermes]?.tokens.input == 50,
+                     "partial history is explicit and still includes each child's own counters")
+        let down = apply(decode(payload([], partial: "false"), unavailable))
+        suite.expect(down.hermesStatus == .unavailable(lastSnapshot: baseline.now) && down.hermesHistoryPartial
+                        && down.hermesGroupedRunningCount == 0 && down.nowTasks(providers: [.hermes]).isEmpty
+                        && down.usage(.today) == current.usage(.today),
+                     "HTTP 503 keeps the previous partial usage, not the previous tasks")
+        suite.expect(!apply(decode(payload(rows, partial: "false"))).hermesHistoryPartial
+                        && !apply(decode(payload(rows))).hermesHistoryPartial,
+                     "both false and an omitted flag clear the warning on recovery")
+        suite.expect(decode(payload([row("brand-new", status: "running", input: 1, turn: "1800000000.75")])) != nil,
+                     "accept a turn starting in the same whole second as the host's rounded generation time")
+        for invalid in ["1799999800", "1800000001", #""1799999998""#] {
+            suite.expect(decode(payload([row("bad", status: "running", input: 1, turn: invalid)])) == nil,
+                         "reject turn times before session start, after generation, or with the wrong type")
+        }
+        suite.expect(decode(payload([], partial: #""true""#)) == nil, "reject a non-Boolean partial flag")
+        let maxRows = (0..<4256).map { row("session-\($0)", status: "completed", input: 1) }
+        let maxBody = payload(maxRows)
+        let cap = 4 * 1024 * 1024
+        let padded = maxBody + Data(repeating: 32, count: cap - maxBody.count)
+        suite.expect(decode(padded)?.sessions.count == 4256, "accept the host's maximum row count at the byte limit")
+        suite.expect(decode(payload(maxRows + [rows[0]])) == nil && decode(padded + Data([32])) == nil,
+                     "reject a single row or byte above the limits")
+        let cycle = [row("a", status: "running", input: 1, parent: "b"),
+                     row("b", status: "running", input: 1, parent: "a")]
+        let ungrouped = apply(decode(payload(cycle)))
+        suite.expect(ungrouped.live.count == 2 && ungrouped.hermesGroupedRunningCount == 0,
+                     "a malformed cycle cannot hide all running work")
     }
 
     private static func lifecycle(_ suite: TestSuite, first: HermesSnapshot) {
@@ -122,13 +180,16 @@ enum HermesSnapshotTests {
         queue.sync { suite.expect(monitor.state == nil, "a late reply cannot restore disabled data") }
     }
 
-    private static func payload(_ rows: [String], version: Int = 1, generated: Int = 1_800_000_000) -> Data {
-        Data("{\"version\":\(version),\"generated_at\":\(generated),\"sessions\":[\(rows.joined(separator: ","))]}".utf8)
+    private static func payload(_ rows: [String], version: Int = 1, generated: Int = 1_800_000_000,
+                                partial: String? = nil) -> Data {
+        let coverage = partial.map { ",\"history_partial\":\($0)" } ?? ""
+        return Data("{\"version\":\(version),\"generated_at\":\(generated)\(coverage),\"sessions\":[\(rows.joined(separator: ","))]}".utf8)
     }
 
     private static func row(_ id: String, status: String, input: Int, updated: Int = 1_799_999_999,
-                            parent: String? = nil, cost: String = "0.2") -> String {
+                            parent: String? = nil, cost: String = "0.2", turn: String? = nil) -> String {
         let parentID = parent.map { "\"\($0)\"" } ?? "null"
-        return #"{"id":"\#(id)","title":"Test task","model":"test-model","started_at":1799999900,"updated_at":\#(updated),"status":"\#(status)","input_tokens":\#(input),"output_tokens":3,"cache_read_tokens":2,"cache_write_tokens":1,"cost_usd":\#(cost),"parent_id":\#(parentID)}"#
+        let timing = turn.map { ",\"turn_started_at\":\($0)" } ?? ""
+        return #"{"id":"\#(id)","title":"Test task","model":"test-model","started_at":1799999900,"updated_at":\#(updated),"status":"\#(status)","input_tokens":\#(input),"output_tokens":3,"cache_read_tokens":2,"cache_write_tokens":1,"cost_usd":\#(cost),"parent_id":\#(parentID)\#(timing)}"#
     }
 }

@@ -113,6 +113,8 @@ struct NotchAgentsView: View {
     @ViewBuilder private func card(_ tile: NotchAgentTile, now: Date) -> some View {
         let snapshot = usage.snapshot
         let shown = chosenPeriod
+        let hermesText = FeatureStrings.hermesSnapshot(l10n.language)
+        let partialHistory = snapshot.hermesHistoryPartial && providers.contains(.hermes) ? hermesText.partialHistory : nil
         switch tile.card {
         case .limits:
             if let provider = tile.provider {
@@ -122,20 +124,20 @@ struct NotchAgentsView: View {
                                      accountName: provider == .claude ? claudeAccountName : nil)
             }
         case .spend:
-            NotchAgentSpendCard(snapshot: snapshot, providers: providers, period: shown, text: text)
+            NotchAgentSpendCard(snapshot: snapshot, providers: providers, period: shown, text: text, partialHistory: partialHistory)
         case .live:
-            NotchAgentLiveCard(snapshot: snapshot, providers: providers, text: text,
-                               hermesText: FeatureStrings.hermesSnapshot(l10n.language))
+            NotchAgentLiveCard(snapshot: snapshot, providers: providers, text: text, hermesText: hermesText)
         case .trend:
-            NotchAgentTrendCard(snapshot: snapshot, providers: providers, period: shown, text: text)
+            NotchAgentTrendCard(snapshot: snapshot, providers: providers, period: shown, text: text, partialHistory: partialHistory)
         case .models:
             NotchAgentShareCard(title: text.modelsCard, symbol: NotchAgentCard.models.symbol,
-                                shares: snapshot.usage(shown).models, byCost: snapshot.usage(shown).fullyPriced, text: text)
+                                shares: snapshot.usage(shown).models, byCost: snapshot.usage(shown).fullyPriced,
+                                text: text, partialHistory: partialHistory)
         case .projects:
             NotchAgentShareCard(title: text.projectsCard, symbol: NotchAgentCard.projects.symbol,
                                 shares: snapshot.usage(shown).projects, byCost: snapshot.usage(shown).fullyPriced, text: text)
         case .activity:
-            NotchAgentActivityCard(snapshot: snapshot, text: text)
+            NotchAgentActivityCard(snapshot: snapshot, text: text, partialHistory: partialHistory)
         case .resets:
             NotchAgentResetsCard(now: now, text: text, showsDefaultAccount: tile.namesDefaultAccount)
         }
@@ -510,6 +512,21 @@ private struct NotchAgentInlineLabel: LabelStyle {
     }
 }
 
+private struct NotchAgentPartialHistoryBadge: View {
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "exclamationmark.triangle")
+            .labelStyle(NotchAgentInlineLabel())
+            .font(.system(size: 9.5, weight: .medium))
+            .foregroundStyle(.orange)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .layoutPriority(1)
+            .accessibilityLabel(text)
+    }
+}
+
 // MARK: Spending
 
 /// The period it covers is chosen in the island's top row, which the trend,
@@ -519,6 +536,7 @@ private struct NotchAgentSpendCard: View {
     let providers: [AgentProvider]
     let period: AgentPeriod
     let text: NotchAgentStrings
+    var partialHistory: String? = nil
 
     var body: some View {
         let usage = snapshot.usage(period)
@@ -527,7 +545,10 @@ private struct NotchAgentSpendCard: View {
         NotchAgentCardChrome {
             VStack(alignment: .leading, spacing: 5) {
                 NotchAgentCardHeader(title: text.spendCard, symbol: NotchAgentCard.spend.symbol) {
-                    if period == .month { multiples(usage) }
+                    HStack(spacing: 4) {
+                        if let partialHistory { NotchAgentPartialHistoryBadge(text: partialHistory) }
+                        if period == .month { multiples(usage) }
+                    }
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(amount)
@@ -616,8 +637,7 @@ private struct NotchAgentLiveCard: View {
 
     var body: some View {
         let live = snapshot.live.filter { providers.contains($0.provider) }
-        let waiting = providers.contains(.hermes) ? snapshot.hermesWaiting : []
-        let tasks = live + waiting
+        let tasks = snapshot.nowTasks(providers: providers)
         NotchAgentCardChrome {
             VStack(alignment: .leading, spacing: 7) {
                 NotchAgentCardHeader(title: text.liveCard, symbol: NotchAgentCard.live.symbol,
@@ -629,6 +649,16 @@ private struct NotchAgentLiveCard: View {
                                 .accessibilityLabel(AgentProvider.hermes.displayName + ": " + hermesText.unavailable)
                         }
                         if tasks.count > 2 { NotchAgentChip(text: "+\(tasks.count - 2)") }
+                        if providers.contains(.hermes), snapshot.hermesGroupedRunningCount > 0 {
+                            let count = snapshot.hermesGroupedRunningCount.formatted(.number.locale(locale))
+                            Label(count, systemImage: "person.2.fill")
+                                .labelStyle(NotchAgentInlineLabel())
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(AgentProvider.hermes.tint)
+                                .help(hermesText.activeSubagents + ": " + count)
+                                .accessibilityLabel(hermesText.activeSubagents)
+                                .accessibilityValue(count)
+                        }
                         if let first = live.first { NotchAgentPulse(tint: first.provider.tint, size: 5) }
                     }
                 }
@@ -640,7 +670,7 @@ private struct NotchAgentLiveCard: View {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         VStack(alignment: .leading, spacing: 5) {
                             ForEach(tasks.prefix(2)) { task in
-                                row(task, now: context.date, waiting: waiting.contains { $0.id == task.id })
+                                row(task.session, now: context.date, waiting: task.waiting)
                             }
                         }
                     }
@@ -658,7 +688,8 @@ private struct NotchAgentLiveCard: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
-                Text(waiting ? hermesText.waiting : AgentFormat.clock(now.timeIntervalSince(session.started)))
+                let elapsed = session.turnStart.map { AgentFormat.clock(now.timeIntervalSince($0)) } ?? "—"
+                Text(waiting ? hermesText.waiting : elapsed)
                     .font(.system(size: 11, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(session.provider.tint)
@@ -710,6 +741,7 @@ private struct NotchAgentTrendCard: View {
     let providers: [AgentProvider]
     let period: AgentPeriod
     let text: NotchAgentStrings
+    var partialHistory: String? = nil
     @State private var hovered: Date?
     @Environment(\.locale) private var locale
 
@@ -723,12 +755,15 @@ private struct NotchAgentTrendCard: View {
         NotchAgentCardChrome {
             VStack(alignment: .leading, spacing: 6) {
                 NotchAgentCardHeader(title: text.trendCard, symbol: NotchAgentCard.trend.symbol) {
-                    Text(caption.reading)
-                        .font(.system(size: 9.5, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .accessibilityLabel(text.costDescription(caption.reading, partial: caption.partial))
+                    HStack(spacing: 4) {
+                        if let partialHistory { NotchAgentPartialHistoryBadge(text: partialHistory) }
+                        Text(caption.reading)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .accessibilityLabel(text.costDescription(caption.reading, partial: caption.partial))
+                    }
                 }
                 NotchAgentBars(buckets: buckets, providers: providers, byCost: byCost, hovered: $hovered)
                 axis
@@ -790,13 +825,16 @@ private struct NotchAgentShareCard: View {
     let shares: [AgentShare]
     let byCost: Bool
     let text: NotchAgentStrings
+    var partialHistory: String? = nil
 
     var body: some View {
         let shown = Array(shares.prefix(3))
         let peak = max(shown.map { $0.totals.weight(byCost: byCost) }.max() ?? 0, .leastNonzeroMagnitude)
         NotchAgentCardChrome {
             VStack(alignment: .leading, spacing: 6) {
-                NotchAgentCardHeader(title: title, symbol: symbol)
+                NotchAgentCardHeader(title: title, symbol: symbol) {
+                    if let partialHistory { NotchAgentPartialHistoryBadge(text: partialHistory) }
+                }
                 if shown.isEmpty {
                     Text(text.noActivity).font(.system(size: 10.5)).foregroundStyle(.secondary)
                 } else {
@@ -842,6 +880,7 @@ private struct NotchAgentShareCard: View {
 private struct NotchAgentActivityCard: View {
     let snapshot: AgentUsageSnapshot
     let text: NotchAgentStrings
+    var partialHistory: String? = nil
     @State private var hovered: Date?
     @Environment(\.locale) private var locale
 
@@ -865,6 +904,7 @@ private struct NotchAgentActivityCard: View {
         NotchAgentCardChrome {
             VStack(alignment: .leading, spacing: 6) {
                 NotchAgentCardHeader(title: text.activityCard, symbol: NotchAgentCard.activity.symbol) {
+                    if let partialHistory { NotchAgentPartialHistoryBadge(text: partialHistory) }
                     if streak > 1 {
                         Label("\(streak)", systemImage: "flame.fill")
                             .labelStyle(NotchAgentInlineLabel())

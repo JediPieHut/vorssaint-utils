@@ -15,6 +15,7 @@ struct HermesSnapshot: Decodable, Equatable {
         let model: String
         let startedAt: Date
         let updatedAt: Date
+        let turnStartedAt: Date?
         let status: Status
         let inputTokens: Int
         let outputTokens: Int
@@ -27,8 +28,9 @@ struct HermesSnapshot: Decodable, Equatable {
             AgentTokens(input: inputTokens, cacheWrite: cacheWriteTokens, cacheRead: cacheReadTokens, output: outputTokens)
         }
         var live: AgentLiveSession {
-            AgentLiveSession(id: "hermes:" + id, provider: .hermes, started: startedAt, lastActivity: updatedAt,
-                             model: model, project: title, tokens: tokens, cost: costUsd ?? 0, hasKnownCost: costUsd != nil)
+            AgentLiveSession(id: "hermes:" + id, provider: .hermes, started: turnStartedAt ?? startedAt,
+                             lastActivity: updatedAt, model: model, project: title, tokens: tokens, cost: costUsd ?? 0,
+                             hasKnownCost: costUsd != nil, hasKnownTurnStart: turnStartedAt != nil)
         }
         var valid: Bool {
             // Bound counters before adding them to the shared, Int-based summaries.
@@ -41,6 +43,7 @@ struct HermesSnapshot: Decodable, Equatable {
 
     let version: Int
     let generatedAt: Date
+    let historyPartial: Bool?
     let sessions: [Session]
 }
 
@@ -48,7 +51,7 @@ struct HermesSnapshot: Decodable, Equatable {
 /// a newly created task is resumed on URLSession's delegate queue.
 final class HermesSnapshotClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private static let maximumBytes = 4 * 1024 * 1024
-    private static let maximumSessions = 10_000
+    private static let maximumSessions = 4_256
     private enum Failure: Error { case invalidSnapshot }
     private struct Download {
         let completion: @Sendable (HermesSnapshot?) -> Void
@@ -82,9 +85,15 @@ final class HermesSnapshotClient: NSObject, URLSessionDataDelegate, @unchecked S
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         decoder.dateDecodingStrategy = .secondsSince1970
         let snapshot = try decoder.decode(HermesSnapshot.self, from: data)
+        // The host rounds generated_at down to whole seconds, but preserves
+        // fractional turn times. A turn in that same second is valid.
+        let generated = snapshot.generatedAt.timeIntervalSince1970
         guard snapshot.version == 1, snapshot.generatedAt.timeIntervalSince1970 > 0,
-              snapshot.sessions.count <= maximumSessions, snapshot.sessions.allSatisfy({
-                  $0.valid && $0.updatedAt <= snapshot.generatedAt.addingTimeInterval(60)
+              snapshot.sessions.count <= maximumSessions, snapshot.sessions.allSatisfy({ row in
+                  row.valid && row.updatedAt <= snapshot.generatedAt.addingTimeInterval(60)
+                      && (row.turnStartedAt.map {
+                          $0 >= row.startedAt && ($0 <= snapshot.generatedAt || $0.timeIntervalSince1970.rounded(.down) == generated)
+                      } ?? true)
               }) else {
             throw Failure.invalidSnapshot
         }
@@ -170,6 +179,7 @@ struct HermesSnapshotState: Equatable {
         result.seen.insert(.hermes)
         result.hermesStatus = connection
         guard let reading else { return }
+        result.hermesHistoryPartial = reading.historyPartial == true
         var unique: [String: HermesSnapshot.Session] = [:]
         for row in reading.sessions where row.updatedAt >= (unique[row.id]?.updatedAt ?? .distantPast) {
             unique[row.id] = row
@@ -177,11 +187,11 @@ struct HermesSnapshotState: Equatable {
         let rows = unique.values.sorted { $0.id < $1.id }
         let now = result.now
         if case .current = connection, abs(now.timeIntervalSince(reading.generatedAt)) <= Self.freshness {
-            let running = Set(rows.filter { $0.status == .running }.map(\.id))
-            // A running child is part of its running parent's live task. Its
-            // own tokens still count once in the history below.
-            let live = rows.filter { $0.status == .running && !($0.parentId.map(running.contains) ?? false) }.map(\.live)
-            result.live = (result.live + live).sorted { $0.started < $1.started }
+            let running = rows.filter { $0.status == .running }
+            let grouped = Self.groupedChildren(in: running)
+            result.hermesGroupedRunningCount = grouped.count
+            result.live = (result.live + running.filter { !grouped.contains($0.id) }.map(\.live))
+                .sorted { ($0.started, $0.id) < ($1.started, $1.id) }
             result.hermesWaiting = rows.filter { $0.status == .waiting }.map(\.live).sorted { $0.started < $1.started }
         } else if case .current = connection {
             result.hermesStatus = .unavailable(lastSnapshot: reading.generatedAt)
@@ -212,6 +222,25 @@ struct HermesSnapshotState: Equatable {
             usage.projects = AgentUsageSummary.sorted(usage.projects, byCost: usage.fullyPriced)
             result.periods[period] = usage
         }
+    }
+
+    /// Walk only from visible roots, so a malformed parent cycle hides no work.
+    private static func groupedChildren(in running: [HermesSnapshot.Session]) -> Set<String> {
+        let ids = Set(running.map(\.id))
+        var children: [String: [String]] = [:]
+        var roots: [String] = []
+        for row in running {
+            if let parent = row.parentId, ids.contains(parent) {
+                children[parent, default: []].append(row.id)
+            } else {
+                roots.append(row.id)
+            }
+        }
+        var grouped: Set<String> = []
+        while let parent = roots.popLast() {
+            for child in children[parent] ?? [] where grouped.insert(child).inserted { roots.append(child) }
+        }
+        return grouped
     }
 }
 

@@ -184,7 +184,7 @@ struct NotchAgentsSettingsControls: View {
         let draft = hermesDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let valid = draft.isEmpty || HermesSnapshotClient.endpoint(draft) != nil
         return VStack(alignment: .leading, spacing: 6) {
-            switchRow(AgentProvider.hermes.symbol, AgentProvider.hermes.displayName, isOn: $hermes)
+            switchRow(AgentProvider.hermes.symbol, copy.title, isOn: $hermes)
             if hermes {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
