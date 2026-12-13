@@ -138,6 +138,7 @@ enum SettingsBackupSupport {
         // The private gateway address and this Mac's consent to poll it.
         DefaultsKey.notchAgentsHermes,
         DefaultsKey.notchAgentsHermesSnapshotURL,
+        DefaultsKey.notchAgentsHermesControlOrigin,
         DefaultsKey.dockPreviewRestoreAutohide,
         // The Space arrangement setting to put back, and a Dock restart still
         // owed, belong to this Mac's Dock.
